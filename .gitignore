@@ -1,0 +1,14 @@
+.freecad-dev/
+__pycache__/
+*.py[cod]
+*.FCBak
+*.FCStd[0-9]*
+.DS_Store
+
+# Local models and research material
+*.FCStd
+!/examples/Window Opening Renovation - BIM.FCStd
+/docs/research/
+/docs/renovation-addon.md
+/local/
+/Window holes and status layers - FreeCAD Forum.pdf
