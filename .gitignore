@@ -1,4 +1,7 @@
+# Local development and editor settings
 .freecad-dev/
+*.code-workspace
+/.vscode/
 __pycache__/
 *.py[cod]
 *.FCBak
@@ -6,8 +9,10 @@ __pycache__/
 .DS_Store
 
 # Local models and research material
-*.FCStd
+*.[Ff][Cc][Ss][Tt][Dd]
 !/examples/Window Opening Renovation - BIM.FCStd
+*.[Ii][Ff][Cc]
+*.[Ii][Ff][Cc][Zz][Ii][Pp]
 /docs/research/
 /docs/renovation-addon.md
 /local/
