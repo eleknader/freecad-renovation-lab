@@ -1,0 +1,306 @@
+"""One phase-aware rectangular opening in a native FreeCAD BIM wall."""
+
+from dataclasses import dataclass
+from math import isfinite
+from uuid import uuid4
+
+import FreeCAD as App
+import Part
+
+from .geometry import WALL_TYPES, compare_shapes, model_shape
+
+OPENING_TYPE = "Opening Element"
+TOLERANCE = 0.0001
+
+
+@dataclass(frozen=True)
+class Dimensions:
+    width: float
+    height: float
+    shift: float
+    sill: float
+    replace_window: bool
+
+
+@dataclass
+class Source:
+    wall: object
+    opening: object
+    window: object
+    operation: object
+    bounds: object
+    original: object
+    solid: object
+    gross: object
+    cut: object
+
+    def initial_dimensions(self):
+        if self.operation:
+            op = self.operation
+            return Dimensions(op.Width.Value, op.Height.Value, op.HorizontalOffset.Value,
+                              op.SillHeight.Value, op.ReplaceWindow)
+        return Dimensions(self.original.XLength, self.original.ZLength, 0,
+                          self.original.ZMin - self.bounds.ZMin, self.window is not None)
+
+    def signature(self):
+        return (self.wall.Name, self.opening.Name if self.opening else None,
+                self.window.Name if self.window else None, self.initial_dimensions(),
+                self.solid.exportBrepToString())
+
+
+def output(operation, role):
+    return next((obj for obj in operation.InList
+                 if getattr(obj, "OpeningOutput", "") == role
+                 and getattr(obj, "RenovationOperation", None) == operation), None)
+
+
+def can_select(obj):
+    return (getattr(obj, "IfcType", "") in (OPENING_TYPE, "Window")
+            or "OriginalOpening" in obj.PropertiesList)
+
+
+def resolve(selected):
+    """Resolve the target and verify that the BIM wall has exactly one supported cut."""
+    operation = getattr(selected, "RenovationOperation", None)
+    if "OriginalOpening" in selected.PropertiesList:
+        operation = selected
+    if operation:
+        selected = operation.OriginalOpening
+    if not selected:
+        raise ValueError("The original opening is missing.")
+    kind = getattr(selected, "IfcType", "")
+    if kind == "Window" and getattr(selected, "FillsOpening", None):
+        selected = selected.FillsOpening
+        kind = OPENING_TYPE
+    if kind not in (OPENING_TYPE, "Window") or len(getattr(selected, "Hosts", [])) != 1:
+        raise ValueError("Select one BIM opening or window hosted by one wall.")
+    wall, = selected.Hosts
+    if (getattr(wall, "IfcType", "") not in WALL_TYPES or wall.Base
+            or wall.Additions or wall.Subtractions or wall.MakeBlocks or wall.CloneOf
+            or getattr(wall.Material, "Materials", [])
+            or (wall.Placement.Rotation.multVec(App.Vector(0, 0, 1)) - App.Vector(0, 0, 1)).Length > TOLERANCE
+            or not wall.getGlobalPlacement().isSame(wall.Placement)):
+        raise ValueError("Select a straight, vertical BIM wall made with Length, Width and Height.")
+    hosted = [obj for obj in wall.InListRecursive if wall in getattr(obj, "Hosts", [])]
+    if hosted != [selected]:
+        raise ValueError("Modify Opening supports a single cut in the source wall.")
+
+    opening = selected if kind == OPENING_TYPE else None
+    window = selected if kind == "Window" else None
+    if opening:
+        operation = operation or next((obj for obj in opening.InList
+                                       if getattr(obj, "OriginalOpening", None) == opening), None)
+        fillings = [obj for obj in opening.InList
+                    if getattr(obj, "FillsOpening", None) == opening]
+        if len(fillings) > 1:
+            raise ValueError("The opening has more than one filling.")
+        window = next(iter(fillings), None)
+
+    solid = model_shape(wall)
+    inverse = wall.Placement.inverse()
+    bounds = _placed(solid, inverse).BoundBox
+    gross = _placed(Part.makeBox(bounds.XLength, bounds.YLength, bounds.ZLength,
+                                App.Vector(bounds.XMin, bounds.YMin, bounds.ZMin)), wall.Placement)
+    cut = selected.Proxy.getSubVolume(selected, host=wall)
+    if not cut or cut.isNull():
+        raise ValueError("The selected object has no wall cutter.")
+    original = _placed(cut, inverse).BoundBox
+    opening_box = _box(bounds, original.XMin, original.ZMin, original.XLength, original.ZLength)
+    expected = gross.cut(_placed(opening_box, wall.Placement))
+    diff, _, _ = compare_shapes(solid, expected)
+    if max(diff.demolition_m3, diff.infill_m3) > 1e-8:
+        raise ValueError("The wall must have one rectangular through-opening.")
+    return Source(wall, opening, window, operation, bounds, original, solid, gross, cut)
+
+
+def _placed(shape, placement):
+    result = shape.copy()
+    result.Placement = placement.multiply(result.Placement)
+    return result
+
+
+def _box(bounds, left, bottom, width, height):
+    return Part.makeBox(width, bounds.YLength + 2, height,
+                        App.Vector(left, bounds.YMin - 1, bottom))
+
+
+def evaluate(source, dimensions):
+    if not all(isfinite(value) for value in (dimensions.width, dimensions.height,
+                                              dimensions.shift, dimensions.sill)):
+        raise ValueError("Enter finite opening dimensions.")
+    if dimensions.width <= TOLERANCE or dimensions.height <= TOLERANCE:
+        raise ValueError("Width and height must be positive.")
+    if dimensions.replace_window and min(dimensions.width, dimensions.height) <= 100:
+        raise ValueError("The fixed window needs width and height over 100 mm.")
+    bounds = source.bounds
+    left = source.original.Center.x + dimensions.shift - dimensions.width / 2
+    bottom = bounds.ZMin + dimensions.sill
+    if (left <= bounds.XMin + TOLERANCE or left + dimensions.width >= bounds.XMax - TOLERANCE
+            or bottom <= bounds.ZMin + TOLERANCE or bottom + dimensions.height >= bounds.ZMax - TOLERANCE):
+        raise ValueError("Keep the full opening inside the wall edges.")
+    cutter = _placed(_box(bounds, left, bottom, dimensions.width, dimensions.height),
+                     source.wall.Placement)
+    volumes, _, _ = compare_shapes(source.solid, source.gross.cut(cutter))
+    return volumes, cutter, left, bottom
+
+
+def _property(obj, kind, name, value):
+    if name not in obj.PropertiesList:
+        obj.addProperty("App::Property" + kind, name, "Renovation")
+    setattr(obj, name, value)
+    obj.setEditorMode(name, 1)
+
+
+def mark_output(obj, operation, role):
+    _property(obj, "Link", "RenovationOperation", operation)
+    _property(obj, "String", "OpeningOutput", role)
+    return obj
+
+
+def _preset(name, width, height, placement):
+    from ArchWindowPresets import makeWindowPreset
+
+    created = makeWindowPreset(name, width, height, 50, 50, 10, 50, 50, 0, 0, placement)
+    if created is None:
+        raise ValueError(f"Unable to create the BIM {name} preset.")
+    return created
+
+
+def _sketch_placement(wall, left, depth, bottom):
+    return wall.Placement.multiply(App.Placement(
+        App.Vector(left, depth, bottom), App.Rotation(App.Vector(1, 0, 0), 90),
+    ))
+
+
+def _stable_id(obj):
+    return getattr(obj, "IfcData", {}).get("IfcUID") or uuid4().hex
+
+
+def _new_operation(source):
+    doc = source.wall.Document
+    opening = source.opening
+    if not opening:
+        original = source.original
+        opening = _preset("Opening only", original.XLength, original.ZLength,
+                          _sketch_placement(source.wall, original.XMin, source.bounds.YMin, original.ZMin))
+        opening.Label = "Existing opening"
+        cutter = source.window.Subvolume
+        if not cutter or not source.window.Placement.isSame(opening.Placement):
+            cutter = doc.addObject("Part::Feature", "OriginalOpeningCutter")
+            cutter.Shape = _placed(source.cut, opening.Placement.inverse())
+        opening.Subvolume = cutter
+        opening.Hosts = [source.wall]
+        source.window.Hosts = []
+        source.window.Subvolume = None
+        _property(source.window, "Link", "FillsOpening", opening)
+        source.wall.touch()
+        doc.recompute()
+
+    phase = doc.getObject("RenovationPhase")
+    if phase is None:
+        phase = doc.addObject("App::FeaturePython", "RenovationPhase")
+        phase.Label = "Renovation"
+    op = doc.addObject("App::FeaturePython", "OpeningModification")
+    op.Label = "Opening modification"
+    _property(op, "Link", "OriginalOpening", opening)
+    _property(op, "Link", "Phase", phase)
+    for name, value in (("WallId", _stable_id(source.wall)), ("OpeningId", _stable_id(opening)),
+                        ("ExistingWindowId", _stable_id(source.window)), ("ReplacementId", uuid4().hex),
+                        ("ProjectId", uuid4().hex), ("SiteId", uuid4().hex),
+                        ("BuildingId", uuid4().hex), ("StoreyId", uuid4().hex)):
+        _property(op, "String", name, value)
+    return op
+
+
+def _proposed_objects(source, op, dimensions, shape, left, bottom):
+    import Arch
+
+    doc = op.Document
+    wall = output(op, "Wall")
+    opening = output(op, "Opening")
+    cutter = output(op, "Cutter")
+    placement = _sketch_placement(source.wall, left, source.bounds.YMin, bottom)
+    if wall is None:
+        wall = mark_output(Arch.makeWall(length=source.wall.Length.Value, width=source.wall.Width.Value,
+                                         height=source.wall.Height.Value, align=source.wall.Align,
+                                         offset=source.wall.Offset.Value, name="Proposed wall"), op, "Wall")
+        for prop in ("Length", "Width", "Height", "Offset"):
+            wall.setExpression(prop, f"{source.wall.Name}.{prop}")
+        wall.Material = source.wall.Material
+        opening = mark_output(_preset("Opening only", dimensions.width, dimensions.height, placement),
+                              op, "Opening")
+        opening.Label = "Proposed opening"
+        cutter = mark_output(doc.addObject("Part::Feature", "ProposedOpeningCutter"), op, "Cutter")
+        opening.Subvolume = cutter
+        wall.Subtractions = [opening]
+    wall.Placement = source.wall.Placement
+    opening.Base.Placement = placement
+    opening.Width = dimensions.width
+    opening.Height = dimensions.height
+
+    window = output(op, "Window")
+    if dimensions.replace_window:
+        window_placement = _sketch_placement(source.wall, left, source.bounds.Center.y, bottom)
+        if window is None:
+            window = mark_output(_preset("Fixed", dimensions.width, dimensions.height, window_placement),
+                                 op, "Window")
+            window.Label = "Replacement window"
+            _property(window, "Link", "FillsOpening", opening)
+        window.Width = dimensions.width
+        window.Height = dimensions.height
+        window.Base.Placement = window_placement
+    elif window:
+        sketch = window.Base
+        doc.removeObject(window.Name)
+        doc.removeObject(sketch.Name)
+        window = None
+    doc.recompute()
+    # Native BIM windows apply their own placement when reading Subvolume.
+    cutter.Shape = _placed(shape, opening.Placement.inverse())
+    group = output(op, "Proposed group")
+    if group is None:
+        group = mark_output(doc.addObject("App::DocumentObjectGroup", "OpeningProposed"),
+                            op, "Proposed group")
+        group.Label = "Proposed opening phase"
+    group.Group = [obj for obj in (wall, window) if obj]
+    doc.recompute()
+    return wall, opening, window
+
+
+def apply(selected, dimensions):
+    """Create or edit the opening operation as a single FreeCAD undo step."""
+    from .drawing import update_drawing
+
+    source = resolve(selected)
+    doc = source.wall.Document
+    if doc != App.ActiveDocument:
+        raise ValueError("Activate the document containing the opening.")
+    expected, cutter, left, bottom = evaluate(source, dimensions)
+    doc.openTransaction("Modify Opening")
+    try:
+        operation = source.operation or _new_operation(source)
+        for name, value in (("Width", dimensions.width), ("Height", dimensions.height),
+                            ("HorizontalOffset", dimensions.shift), ("SillHeight", dimensions.sill)):
+            _property(operation, "Length", name, value)
+        _property(operation, "Bool", "ReplaceWindow", dimensions.replace_window)
+        wall, opening, window = _proposed_objects(source, operation, dimensions, cutter, left, bottom)
+        original = model_shape(source.wall)
+        same, _, _ = compare_shapes(source.solid, original)
+        result, demolition, infill = compare_shapes(original, model_shape(wall))
+        if (max(same.demolition_m3, same.infill_m3) > 1e-8
+                or abs(result.demolition_m3 - expected.demolition_m3) > 1e-8
+                or abs(result.infill_m3 - expected.infill_m3) > 1e-8
+                or window and not window.Shape.Solids):
+            raise ValueError("The native wall or window does not match the preview geometry.")
+        for name, value in (("DemolitionVolume", result.demolition_m3),
+                            ("InfillVolume", result.infill_m3),
+                            ("RetainedVolume", result.retained_m3)):
+            _property(operation, "Volume", name, value * 1e9)
+        update_drawing(source, operation, wall, opening, window, demolition, infill)
+        doc.recompute()
+        doc.commitTransaction()
+    except Exception:
+        doc.abortTransaction()
+        doc.recompute()
+        raise
+    return operation

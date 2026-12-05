@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <package format="1">
   <name>Renovation Lab</name>
-  <description>Local development workbench for FreeCAD BIM renovation studies.</description>
+  <description>Opening modification and phase comparison tools for FreeCAD's BIM workbench.</description>
   <version>0.1.0</version>
   <content>
-    <workbench>
-      <name>Renovation Lab</name>
-      <classname>RenovationLabWorkbench</classname>
-      <subdirectory>freecad/renovation_lab</subdirectory>
-    </workbench>
+    <other/>
   </content>
 </package>

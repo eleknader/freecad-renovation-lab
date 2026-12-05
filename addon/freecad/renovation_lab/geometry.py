@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from math import isclose, isfinite
 
+WALL_TYPES = ("Wall", "Wall Standard Case")
+
 
 @dataclass(frozen=True)
 class WallVolumes:
@@ -18,10 +20,15 @@ def compare_walls(existing, proposed):
     if existing is proposed or existing.Document != proposed.Document:
         raise ValueError("Select two different BIM walls in the same document.")
 
-    before = _model_shape(existing)
-    after = _model_shape(proposed)
-    demolition = _volume(before.cut(after))
-    infill = _volume(after.cut(before))
+    return compare_shapes(model_shape(existing), model_shape(proposed))[0]
+
+
+def compare_shapes(before, after):
+    """Return wall quantities and the demolition and infill shapes."""
+    demolition_shape = before.cut(after)
+    infill_shape = after.cut(before)
+    demolition = _volume(demolition_shape)
+    infill = _volume(infill_shape)
     retained = _volume(before.common(after))
 
     before_volume = _volume(before)
@@ -32,17 +39,18 @@ def compare_walls(existing, proposed):
     ):
         raise ValueError("The Boolean results do not account for both wall volumes.")
 
-    return WallVolumes(
+    volumes = WallVolumes(
         existing_m3=before_volume / 1e9,
         proposed_m3=after_volume / 1e9,
         retained_m3=retained / 1e9,
         demolition_m3=demolition / 1e9,
         infill_m3=infill / 1e9,
     )
+    return volumes, demolition_shape, infill_shape
 
 
-def _model_shape(wall):
-    if getattr(wall, "IfcType", None) not in ("Wall", "Wall Standard Case"):
+def model_shape(wall):
+    if getattr(wall, "IfcType", None) not in WALL_TYPES:
         raise ValueError(f"{wall.Label} is not a BIM wall.")
 
     shape = wall.Shape.copy()
