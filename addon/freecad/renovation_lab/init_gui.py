@@ -47,6 +47,10 @@ class BIMRenovationTools:
                  "menuItem": "RenovationLab_ModifyOpening", "after": ""},
                 {"insert": "RenovationLab_ExportOpeningPhase",
                  "menuItem": "RenovationLab_CompareWallPhases", "after": ""},
+                {"insert": "RenovationLab_CreateOpeningHistory",
+                 "menuItem": "RenovationLab_ExportOpeningPhase", "after": ""},
+                {"insert": "RenovationLab_ShowOpeningHistoryPhase",
+                 "menuItem": "RenovationLab_CreateOpeningHistory", "after": ""},
             ]
             if DEVELOPMENT:
                 items.append({"append": RELOAD_COMMAND, "menuItem": "Arch_Window"})
@@ -62,6 +66,8 @@ class BIMRenovationTools:
 Gui.addCommand("RenovationLab_ModifyOpening", CommandBinding("ModifyOpening"))
 Gui.addCommand("RenovationLab_CompareWallPhases", CommandBinding("CompareWallPhases"))
 Gui.addCommand("RenovationLab_ExportOpeningPhase", CommandBinding("ExportOpeningPhase"))
+Gui.addCommand("RenovationLab_CreateOpeningHistory", CommandBinding("CreateOpeningHistory"))
+Gui.addCommand("RenovationLab_ShowOpeningHistoryPhase", CommandBinding("ShowOpeningHistoryPhase"))
 if DEVELOPMENT:
     from .devtools import ReloadCode
 

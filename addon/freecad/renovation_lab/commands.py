@@ -69,7 +69,8 @@ class ModifyOpening:
     def GetResources(self):
         return {
             "MenuText": "Modify Opening",
-            "ToolTip": "Select a hosted BIM window or opening to plan its renovation.",
+            "ToolTip": ("Select a BIM opening, its window or wall, "
+                        "or the latest phase with an opening."),
             "Pixmap": ":/icons/Arch_Window.svg",
         }
 
@@ -77,9 +78,11 @@ class ModifyOpening:
         selected = _selected_object()
         if selected is None:
             return False
+        from .history import can_append, phase_for_target
         from .opening import can_select
 
-        return can_select(selected)
+        phase = phase_for_target(selected)
+        return can_append(phase) if phase is not None else can_select(selected)
 
     def Activated(self):
         if self.IsActive():
@@ -93,37 +96,112 @@ class ModifyOpening:
                 App.Console.PrintError(f"Modify Opening: {error}\n")
 
 
-class ExportOpeningPhase:
+class CreateOpeningHistory:
     def GetResources(self):
         return {
-            "MenuText": "Export Opening Phase to IFC",
-            "ToolTip": "Select an Opening modification and export its Existing or Proposed IFC snapshot.",
+            "MenuText": "Create Opening Phase History",
+            "ToolTip": "Select a BIM window or its wall and create three opening phases.",
         }
 
     def IsActive(self):
+        from .opening import can_select
+
         selected = _selected_object()
-        return selected is not None and "OriginalOpening" in selected.PropertiesList
+        return (selected is not None
+                and not selected.Document.getObject("OpeningPhaseHistory")
+                and can_select(selected))
 
     def Activated(self):
         import Part
         from PySide import QtWidgets
 
-        from .exchange import export_phase
+        from .history import create
+        from .opening import resolve
 
-        operation = _selected_object()
-        if operation is None or not self.IsActive():
+        if not self.IsActive():
             return
+        selected = _selected_object()
+        title = "Create Opening Phase History"
         parent = Gui.getMainWindow()
-        phase, accepted = QtWidgets.QInputDialog.getItem(
-            parent, "Export Opening Phase to IFC", "Phase", ["Existing", "Proposed"], 0, False
-        )
-        if not accepted:
+        try:
+            source = resolve(selected)
+            installed = source.original.XLength
+            centre = source.original.Center.x
+            minimum = installed + 0.01
+            maximum = 2 * min(centre - source.bounds.XMin, source.bounds.XMax - centre) - 0.01
+            if maximum < minimum:
+                raise ValueError("There is no room to widen the opening about its centre.")
+            width, accepted = QtWidgets.QInputDialog.getDouble(
+                parent, title, "Enlarged opening width (mm)", min(installed + 600, maximum),
+                minimum, maximum, 2,
+            )
+            if accepted:
+                create(selected, width)
+                Gui.Selection.clearSelection()
+        except (ValueError, RuntimeError, Part.OCCError) as error:
+            QtWidgets.QMessageBox.warning(parent, title, str(error))
+
+
+class ShowOpeningHistoryPhase:
+    def GetResources(self):
+        return {
+            "MenuText": "Show Opening History Phase",
+            "ToolTip": "Select an opening history phase to display it in the 3D model.",
+        }
+
+    def IsActive(self):
+        from .history import history_for
+
+        return history_for(_selected_object()) is not None
+
+    def Activated(self):
+        from .history import show_phase
+
+        if self.IsActive():
+            show_phase(_selected_object())
+
+
+class ExportOpeningPhase:
+    def GetResources(self):
+        return {
+            "MenuText": "Export Opening Phase to IFC",
+            "ToolTip": "Select an opening modification or an opening history phase.",
+        }
+
+    def IsActive(self):
+        from .history import history_for
+
+        selected = _selected_object()
+        return selected is not None and ("OriginalOpening" in selected.PropertiesList
+                                         or history_for(selected) is not None)
+
+    def Activated(self):
+        import Part
+        from PySide import QtWidgets
+
+        from .exchange import export_history_phase, export_phase
+        from .history import is_phase
+
+        if not self.IsActive():
             return
+        selected = _selected_object()
+        parent = Gui.getMainWindow()
+        if is_phase(selected):
+            phase = selected.Label
+        else:
+            phase, accepted = QtWidgets.QInputDialog.getItem(
+                parent, "Export Opening Phase to IFC", "Phase", ["Existing", "Proposed"], 0, False
+            )
+            if not accepted:
+                return
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            parent, "Export Opening Phase to IFC", f"{phase}.ifc", "IFC (*.ifc)"
+            parent, "Export Opening Phase to IFC", phase.replace("/", "_") + ".ifc", "IFC (*.ifc)"
         )
         if path:
             try:
-                export_phase(operation, phase, path)
+                if is_phase(selected):
+                    export_history_phase(selected, path)
+                else:
+                    export_phase(selected, phase, path)
             except (ImportError, ValueError, RuntimeError, OSError, Part.OCCError) as error:
                 QtWidgets.QMessageBox.warning(parent, "Export Opening Phase to IFC", str(error))

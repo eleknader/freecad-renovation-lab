@@ -1,4 +1,4 @@
-"""Export one opening modification as an IFC4.3 phase snapshot."""
+"""Export an opening phase as an IFC4.3 snapshot."""
 
 import FreeCAD as App
 
@@ -7,10 +7,6 @@ from .opening import _placed, evaluate, output, resolve
 
 
 def export_phase(operation, phase, path):
-    import ifcopenshell.guid
-    from ifcopenshell.api import aggregate, context, feature, geometry, project, pset, root, spatial, unit
-    import numpy as np
-
     if phase not in ("Existing", "Proposed"):
         raise ValueError("Select the Existing or Proposed phase.")
     source = resolve(operation)
@@ -25,6 +21,28 @@ def export_phase(operation, phase, path):
         mismatch, _, _ = compare_shapes(model_shape(wall), source.gross.cut(cutter))
         if max(mismatch.demolition_m3, mismatch.infill_m3) > 1e-8:
             raise ValueError("The original wall changed. Reapply Modify Opening before exporting.")
+
+    _write_snapshot(operation, phase, source.frame, wall, opening, window,
+                    operation.ExistingWindowId if existing else operation.ReplacementId,
+                    "EXISTING", "DEMOLISH" if existing else "NEW", path)
+
+
+def export_history_phase(phase, path):
+    from .history import history_for
+
+    history = history_for(phase)
+    if history is None:
+        raise ValueError("Select an opening history phase.")
+    opening_status = "EXISTING" if phase.PreviousPhase and phase.PreviousPhase.Opening else "NEW"
+    _write_snapshot(history, phase.Label, phase.Wall.Placement, phase.Wall,
+                    phase.Opening, phase.Window, phase.WindowId, opening_status, "NEW", path)
+
+
+def _write_snapshot(ids, phase_name, placement, wall, opening, window, window_id,
+                    opening_status, window_status, path):
+    import ifcopenshell.guid
+    from ifcopenshell.api import aggregate, context, feature, geometry, project, pset, root, spatial, unit
+    import numpy as np
 
     model = project.create_file(version="IFC4X3")
 
@@ -56,10 +74,11 @@ def export_phase(operation, phase, path):
         )
         properties.HasProperties = [enumeration]
 
-    project_obj = entity("IfcProject", "Opening renovation", operation.ProjectId)
-    site = entity("IfcSite", "Site", operation.SiteId)
-    building = entity("IfcBuilding", "Building", operation.BuildingId)
-    storey = entity("IfcBuildingStorey", "Storey", operation.StoreyId)
+    project_obj = entity("IfcProject", "Opening renovation", ids.ProjectId)
+    project_obj.Phase = phase_name
+    site = entity("IfcSite", "Site", ids.SiteId)
+    building = entity("IfcBuilding", "Building", ids.BuildingId)
+    storey = entity("IfcBuildingStorey", "Storey", ids.StoreyId)
     for parent, child in ((project_obj, site), (site, building), (building, storey)):
         aggregate.assign_object(model, relating_object=parent, products=[child])
 
@@ -67,23 +86,23 @@ def export_phase(operation, phase, path):
                                   for kind in ("LENGTHUNIT", "AREAUNIT", "VOLUMEUNIT")])
     body = context.add_context(model, context_type="Model", context_identifier="Body",
                                target_view="MODEL_VIEW", parent=context.add_context(model, context_type="Model"))
-    wall_obj = entity("IfcWall", wall.Label, operation.WallId)
-    opening_obj = entity("IfcOpeningElement", opening.Label, operation.OpeningId)
-    opening_obj.PredefinedType = "OPENING"
+    wall_obj = entity("IfcWall", wall.Label, ids.WallId)
     spatial.assign_container(model, relating_structure=storey, products=[wall_obj])
-    placement = wall.Placement
     inverse = placement.inverse()
     gross = _placed(model_shape(wall), inverse).BoundBox
-    cut = opening.Proxy.getSubVolume(opening, host=wall)
     extrusion(wall_obj, gross, placement)
-    extrusion(opening_obj, _placed(cut, inverse).BoundBox, placement)
-    feature.add_feature(model, feature=opening_obj, element=wall_obj)
     status(wall_obj, "Pset_WallCommon", "EXISTING")
-    status(opening_obj, "Pset_OpeningElementCommon", "EXISTING")
+
+    if opening:
+        opening_obj = entity("IfcOpeningElement", opening.Label, ids.OpeningId)
+        opening_obj.PredefinedType = "OPENING"
+        cut = opening.Proxy.getSubVolume(opening, host=wall)
+        extrusion(opening_obj, _placed(cut, inverse).BoundBox, placement)
+        feature.add_feature(model, feature=opening_obj, element=wall_obj)
+        status(opening_obj, "Pset_OpeningElementCommon", opening_status)
 
     if window:
-        window_obj = entity("IfcWindow", window.Label,
-                            operation.ExistingWindowId if existing else operation.ReplacementId)
+        window_obj = entity("IfcWindow", window.Label, window_id)
         window_obj.OverallWidth = window.Width.Value / 1000
         window_obj.OverallHeight = window.Height.Value / 1000
         spatial.assign_container(model, relating_structure=storey, products=[window_obj])
@@ -105,5 +124,5 @@ def export_phase(operation, phase, path):
         geometry.assign_representation(model, product=window_obj, representation=rep)
         geometry.edit_object_placement(model, product=window_obj)
         feature.add_filling(model, opening=opening_obj, element=window_obj)
-        status(window_obj, "Pset_WindowCommon", "DEMOLISH" if existing else "NEW")
+        status(window_obj, "Pset_WindowCommon", window_status)
     model.write(str(path))

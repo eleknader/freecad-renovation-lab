@@ -5,14 +5,17 @@ import FreeCADGui as Gui
 import Part
 from PySide import QtWidgets
 
+from .history import append_phase, phase_for_target, phase_source
 from .opening import Dimensions, apply, evaluate, resolve
 
 
 class ModifyOpeningTask:
     def __init__(self, selected):
-        source = resolve(selected)
-        self.document = selected.Document
-        self.selection = selected.Name
+        phase = phase_for_target(selected)
+        target = phase if phase is not None else selected
+        source = phase_source(phase) if phase is not None else resolve(selected)
+        self.document = target.Document
+        self.selection = target.Name
         self.signature = source.signature()
         starting = source.initial_dimensions()
         self.form = QtWidgets.QWidget()
@@ -20,7 +23,14 @@ class ModifyOpeningTask:
         self.form.setWindowTitle("Modify Opening")
         layout = QtWidgets.QFormLayout(self.form)
         layout.addRow("Wall", QtWidgets.QLabel(source.wall.Label))
-        layout.addRow("Phase", QtWidgets.QLabel("Renovation"))
+        self.phase_name = None
+        if phase is not None:
+            layout.addRow("Previous phase", QtWidgets.QLabel(phase.Label))
+            self.phase_name = QtWidgets.QLineEdit(f"Phase {phase.OpeningHistoryOrder + 1}")
+            self.phase_name.setObjectName("RenovationPhaseName")
+            layout.addRow("New phase name", self.phase_name)
+        else:
+            layout.addRow("Phase", QtWidgets.QLabel("Renovation"))
         original = source.original
         layout.addRow("Original opening", QtWidgets.QLabel(
             f"{original.XLength:g} × {original.ZLength:g} mm"
@@ -54,7 +64,9 @@ class ModifyOpeningTask:
         if self.document != App.ActiveDocument or Gui.activeWorkbench().name() != "BIMWorkbench":
             raise ValueError("Return to the source document in the BIM workbench.")
         selected = self.document.getObject(self.selection)
-        source = resolve(selected) if selected else None
+        source = None
+        if selected is not None:
+            source = phase_source(selected) if self.phase_name is not None else resolve(selected)
         if source is None or source.signature() != self.signature:
             raise ValueError("The opening changed. Reopen Modify Opening to reload it.")
         values = []
@@ -83,7 +95,11 @@ class ModifyOpeningTask:
     def accept(self):
         try:
             selected, _, dimensions = self._values()
-            apply(selected, dimensions)
+            if self.phase_name is None:
+                apply(selected, dimensions)
+            else:
+                append_phase(selected, self.phase_name.text(), dimensions)
+                Gui.Selection.clearSelection()
         except (ValueError, RuntimeError, TypeError, Part.OCCError) as error:
             self.quantities.setText(str(error))
             return False

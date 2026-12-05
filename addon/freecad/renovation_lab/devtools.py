@@ -8,7 +8,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 
 # Reload dependencies before the modules that import from them.
-RELOAD_ORDER = ("geometry", "opening", "drawing", "exchange", "opening_task", "commands")
+RELOAD_ORDER = ("geometry", "opening", "drawing", "history", "exchange", "opening_task", "commands")
 
 
 def _task_open():

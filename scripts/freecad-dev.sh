@@ -67,13 +67,15 @@ fi
 export RENOVATION_REFERENCE_MODEL="$reference_model"
 export RENOVATION_CHECK_SCRIPT="$workspace/scripts/check_model.py"
 export RENOVATION_OPENING_CHECK_SCRIPT="$workspace/scripts/check_opening.py"
-entry="import os, runpy; _ = runpy.run_path(os.environ['RENOVATION_CHECK_SCRIPT'], run_name='__main__'); _ = runpy.run_path(os.environ['RENOVATION_OPENING_CHECK_SCRIPT'], run_name='__main__')"
+export RENOVATION_HISTORY_CHECK_SCRIPT="$workspace/scripts/check_history.py"
+entry="import os, runpy, sys; sys.path.insert(0, os.path.dirname(os.environ['RENOVATION_CHECK_SCRIPT'])); _ = runpy.run_path(os.environ['RENOVATION_CHECK_SCRIPT'], run_name='__main__'); _ = runpy.run_path(os.environ['RENOVATION_OPENING_CHECK_SCRIPT'], run_name='__main__'); _ = runpy.run_path(os.environ['RENOVATION_HISTORY_CHECK_SCRIPT'], run_name='__main__')"
 if ! output="$(printf '%s\n' "$entry" | "$binary" -c 2>&1)"; then
     printf '%s\n' "$output" >&2
     exit 1
 fi
 printf '%s\n' "$output"
-if [[ "$output" != *"RENOVATION_CHECK_OK"* || "$output" != *"MODIFY_OPENING_CHECK_OK"* ]]; then
+if [[ "$output" != *"RENOVATION_CHECK_OK"* || "$output" != *"MODIFY_OPENING_CHECK_OK"* ||
+      "$output" != *"OPENING_HISTORY_CHECK_OK"* ]]; then
     printf 'The FreeCAD checks did not finish successfully.\n' >&2
     exit 1
 fi
