@@ -20,9 +20,15 @@ The [reference model](examples/Window%20Opening%20Renovation%20-%20BIM.FCStd) us
 
 The command reports the volumes in the **Report view** without editing the model. Widening the reference opening from 900 mm to 1,500 mm gives **0.216 m³ of demolition**, **0 m³ of infill**, and **2.862 m³ of retained wall**. A separate check moves a 900 mm opening by 300 mm and finds **0.108 m³ each of demolition and infill**.
 
-## Development direction
+## BIM workflow and IFC compatibility
 
-The next experiment is to model an opening independently of the window installed in it. A renovation operation would record a change to that opening while preserving the original state. Derived wall geometries would then supply material quantities and give each TechDraw view a source for its own phase. The current manually prepared model provides expected results for testing that approach.
+The renovation workflow must be available in FreeCAD's **BIM workbench**, where users already work with walls, openings, doors, and windows. The separate **Renovation Lab** workbench currently provides the comparison command for the prototype.
+
+IFC compatibility is a requirement throughout development. Keep walls, openings, and their fillings as distinct BIM objects. Preserve the identity of retained elements across phase exports, and use the applicable IFC property sets for renovation status. Test IFC export and re-import whenever a change affects element identity, status, relationships, or geometry. Check that the selected phase has the expected geometry and that voiding and filling relationships survive the exchange. [IFC element status](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/PEnum_ElementStatus.htm) · [IFC opening relationships](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcOpeningElement.htm)
+
+## Next experiment
+
+Continue with **Window Opening Renovation – BIM** as the reference model. The first BIM-workbench operation will change an opening independently of the window installed in it while preserving the existing state. The resulting phase geometries will provide the inputs for demolition and infill quantities, TechDraw views, and IFC exchange checks. The current comparison establishes the expected geometry and quantities. A FreeCAD IFC round trip for the renovation workflow remains to be verified.
 
 ## Try the prototype
 
