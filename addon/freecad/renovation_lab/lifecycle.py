@@ -139,9 +139,39 @@ def _refresh_members(doc):
 
 
 class MembershipObserver:
+    def slotDeletedObject(self, obj):
+        doc = obj.Document
+        if (doc.Restoring or doc.Transacting or doc.Name in _refreshing_documents
+                or not is_phase(obj)):
+            return
+        from .window_version import remove_phase_versions
+
+        # FreeCAD signals removal before clearing links. Keep the cleanup in the
+        # native Delete transaction so the phase and its data undo together.
+        _refreshing_documents.add(doc.Name)
+        try:
+            remove_phase_versions(obj)
+            node = _member_node(obj)
+            if node is not None and all(parent == obj for parent in node.InList):
+                doc.removeObject(node.Name)
+            for group in obj.Group:
+                if getattr(group, "PhaseChangeGroup", False) and not group.Group:
+                    doc.removeObject(group.Name)
+        finally:
+            _refreshing_documents.remove(doc.Name)
+
     def slotChangedObject(self, obj, prop):
         if prop == "LifecyclePhase":
             _refresh_members(obj.Document)
+        elif prop == "Base" and getattr(obj, "IfcType", None) == "Window" and not obj.Base:
+            if obj.Document.Restoring or obj.Document.Transacting or not obj.Hosts:
+                return
+            if getattr(obj, "LifecycleSource", None) or any(
+                getattr(result, "PreviousWindow", None) == obj for result in obj.InList
+            ):
+                # The native wall cutter requires a window sketch. Keep this
+                # detachment in the deletion transaction so Undo restores it.
+                obj.Hosts = []
 
     def slotRecomputedDocument(self, doc):
         _refresh_members(doc)

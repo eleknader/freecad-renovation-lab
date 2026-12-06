@@ -95,11 +95,16 @@ def _phase_options(phases):
     return {f"{phase.LifecycleOrder}. {phase.Label}": phase for phase in phases}
 
 
+def _select_object(obj):
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(obj)
+
+
 class AssignObjectsToPhase:
     def GetResources(self):
         return {
             "MenuText": "Assign Objects to Phase…",
-            "ToolTip": "Assign selected BIM objects to a phase or return them to the original state.",
+            "ToolTip": "Create an editable phase version for a hosted window or assign phase membership.",
         }
 
     @staticmethod
@@ -121,9 +126,11 @@ class AssignObjectsToPhase:
         return bool(self._objects() and phases(App.ActiveDocument))
 
     def Activated(self):
+        import Part
         from PySide import QtWidgets
 
         from .lifecycle import assign_phase, phases
+        from .window_version import create_window_version, window_version_phases
 
         objects = self._objects()
         if not objects:
@@ -132,17 +139,30 @@ class AssignObjectsToPhase:
         available = phases(doc)
         if not available:
             return
-        options = {"Original (no phase)": None}
-        options.update(_phase_options(available))
-        current = next((index for index, phase in enumerate(options.values())
-                        if all(getattr(obj, "LifecyclePhase", None) == phase for obj in objects)), 0)
+        window = objects[0] if len(objects) == 1 else None
+        versions = _phase_options(window_version_phases(window))
+        existing = getattr(window, "LifecyclePhase", None)
+        options = {f"{label} · Editable window version": (phase, True)
+                   for label, phase in versions.items()}
+        options["Original (no phase)"] = (None, False)
+        options.update({f"{label} · Membership only": (phase, False)
+                        for label, phase in _phase_options(available).items()})
+        if versions:
+            current = next((index for index, phase in enumerate(versions.values()) if phase == existing), 0)
+        else:
+            current = next((index for index, (phase, _) in enumerate(options.values())
+                            if all(getattr(obj, "LifecyclePhase", None) == phase for obj in objects)), 0)
         parent = Gui.getMainWindow()
         title = "Assign Objects to Phase"
-        label, accepted = QtWidgets.QInputDialog.getItem(parent, title, "Phase", list(options), current, False)
+        label, accepted = QtWidgets.QInputDialog.getItem(parent, title, "Phase action", list(options), current, False)
         if accepted:
             try:
-                assign_phase(doc, objects, options[label])
-            except (ValueError, RuntimeError) as error:
+                phase, make_version = options[label]
+                if make_version:
+                    _select_object(create_window_version(window, phase))
+                else:
+                    assign_phase(doc, objects, phase)
+            except (ValueError, RuntimeError, Part.OCCError) as error:
                 QtWidgets.QMessageBox.warning(parent, title, str(error))
 
 
@@ -154,28 +174,19 @@ class CreateWindowVersion:
             "Pixmap": ":/icons/Arch_Window.svg",
         }
 
-    @staticmethod
-    def _available(window):
-        from .lifecycle import is_phase, phases
-        from .window_version import can_version_window
-
-        if not can_version_window(window):
-            return []
-        current = getattr(window, "LifecyclePhase", None)
-        order = current.LifecycleOrder if is_phase(current) else 0
-        return [phase for phase in phases(window.Document) if phase.LifecycleOrder > order]
-
     def IsActive(self):
-        return bool(self._available(_selected_object()))
+        from .window_version import window_version_phases
+
+        return bool(window_version_phases(_selected_object()))
 
     def Activated(self):
         import Part
         from PySide import QtWidgets
 
-        from .window_version import create_window_version
+        from .window_version import create_window_version, window_version_phases
 
         window = _selected_object()
-        options = _phase_options(self._available(window))
+        options = _phase_options(window_version_phases(window))
         if not options:
             return
         parent = Gui.getMainWindow()
@@ -187,8 +198,7 @@ class CreateWindowVersion:
             except (ValueError, RuntimeError, Part.OCCError) as error:
                 QtWidgets.QMessageBox.warning(parent, title, str(error))
                 return
-            Gui.Selection.clearSelection()
-            Gui.Selection.addSelection(version)
+            _select_object(version)
 
 
 def _window_phase_options(doc):

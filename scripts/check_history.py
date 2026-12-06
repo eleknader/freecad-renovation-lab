@@ -16,11 +16,11 @@ from freecad.renovation_lab.history import (
 from freecad.renovation_lab.lifecycle import (
     assign_phase, create_phase, edit_phase, install_membership_observer, is_phase, phase_members,
 )
-from freecad.renovation_lab.opening import Dimensions
+from freecad.renovation_lab.opening import Dimensions, _placed
 from freecad.renovation_lab.phase_changes import (
     change_window, phase_change_result, preview_solids, show_phase_changes, show_phase_change_solids,
 )
-from freecad.renovation_lab.window_version import create_window_version, show_window_phase
+from freecad.renovation_lab.window_version import create_window_version, show_window_phase, window_version_phases
 
 VOLUMES = (3.402, 3.078, 2.862)
 DEMOLITION = (0, 0.324, 0.216)
@@ -202,6 +202,23 @@ def check_project_lifecycle():
             assert doc.Window.LifecyclePhase == first and not first.Group
             assign_phase(doc, [doc.Window], first)
             assert first.Group[0].PhaseMembers == [doc.Window]
+
+            # Convert an existing membership in the same phase in one Undo step.
+            doc.UndoMode = 1
+            assert first in window_version_phases(doc.Window)
+            version = create_window_version(doc.Window, first)
+            version_name = version.Name
+            assert doc.Window.LifecyclePhase is None
+            assert set(phase_members(first)) == {version, version.Hosts[0]}
+            doc.undo()
+            doc.recompute()
+            assert doc.Window.LifecyclePhase == first and not doc.getObject(version_name)
+            assert first.Group[0].PhaseMembers == [doc.Window]
+            doc.redo()
+            doc.recompute()
+            version = doc.getObject(version_name)
+            assert doc.Window.LifecyclePhase is None and version.LifecycleSource == doc.Window
+            assert set(phase_members(first)) == {version, version.Hosts[0]}
     finally:
         App.closeDocument(doc.Name)
 
@@ -213,7 +230,12 @@ def check_window_version():
     try:
         original, original_wall = doc.Window, doc.Wall
         width = original.Width.Value
-        phase = create_phase(doc, "Window expansion")
+        target_width = 1600 if width >= 1500 else 1500
+        target_height = min(800, original.Height.Value)
+        original_ifc_width = getattr(original, "OverallWidth", None)
+        previous_phase = getattr(original, "LifecyclePhase", None)
+        phase = previous_phase if is_phase(previous_phase) else create_phase(doc, "Window expansion")
+        previous_members = set(phase_members(phase))
         phase_name, phase_label = phase.Name, phase.Label
         version = create_window_version(original, phase)
         wall, = version.Hosts
@@ -222,14 +244,15 @@ def check_window_version():
         assert not getattr(original, "LifecyclePhase", None)
         assert version.LifecycleSource == original and wall.LifecycleSource == original_wall
         assert set(phase_members(phase)) == {wall, version}
-        assert phase.Group == [wall, doc.LifecycleChanges]
-        assert doc.LifecycleChanges.Group == [phase_change_result(version)]
+        assert phase.Group == [wall]
+        assert version.Group == [phase_change_result(version)]
         assert create_window_version(original, phase) == version
         check_close(compare_walls(original_wall, wall).demolition_m3, 0)
         version_name, wall_name = version.Name, wall.Name
         doc.undo()
         doc.recompute()
-        assert not phase_members(phase) and not phase.Group
+        assert set(phase_members(phase)) == previous_members
+        assert getattr(original, "LifecyclePhase", None) == previous_phase
         assert not doc.getObject(version_name) and not doc.getObject(wall_name)
         assert original.Hosts == [original_wall]
         doc.redo()
@@ -237,13 +260,16 @@ def check_window_version():
         version, wall = doc.getObject(version_name), doc.getObject(wall_name)
         assert version.Hosts == [wall] and set(phase_members(phase)) == {wall, version}
 
-        removal_m3 = (1500 - width) * original.Height.Value * original_wall.Width.Value / 1e9
+        removal_m3 = (target_width - width) * original.Height.Value * original_wall.Width.Value / 1e9
         doc.openTransaction("Edit window version width")
-        version.Width = 1500
+        version.Width = target_width
         doc.recompute()
         doc.commitTransaction()
-        assert original.Width.Value == width and version.Width.Value == 1500
-        assert version.Base.getDatum("Width").Value == 1500
+        assert original.Width.Value == width and version.Width.Value == target_width
+        assert version.Base.getDatum("Width").Value == target_width
+        assert getattr(original, "OverallWidth", None) == original_ifc_width
+        if hasattr(version, "OverallWidth"):
+            assert version.OverallWidth.Value == target_width
         check_close(compare_walls(original_wall, wall).demolition_m3, removal_m3)
         check_close(compare_walls(original_wall, wall).infill_m3, 0)
         doc.undo()
@@ -255,13 +281,13 @@ def check_window_version():
         check_close(compare_walls(original_wall, wall).demolition_m3, removal_m3)
 
         doc.openTransaction("Reduce window version height")
-        version.Height = 800
+        version.Height = target_height
         doc.recompute()
         doc.commitTransaction()
-        check_close(version.Base.getDatum("Height").Value, 800)
+        check_close(version.Base.getDatum("Height").Value, target_height)
         thickness = original_wall.Width.Value
-        demolition_m3 = (1500 - width) * 800 * thickness / 1e9
-        infill_m3 = width * (original.Height.Value - 800) * thickness / 1e9
+        demolition_m3 = (target_width - width) * target_height * thickness / 1e9
+        infill_m3 = width * (original.Height.Value - target_height) * thickness / 1e9
         resized = compare_walls(original_wall, wall)
         check_close(resized.demolition_m3, demolition_m3)
         check_close(resized.infill_m3, infill_m3)
@@ -272,13 +298,13 @@ def check_window_version():
             App.closeDocument(doc.Name)
             doc = App.openDocument(str(saved))
             version = doc.getObject(version_name)
-            assert (version.Width.Value, version.Height.Value) == (1500, 800)
+            assert (version.Width.Value, version.Height.Value) == (target_width, target_height)
             assert doc.Window.Width.Value == width
             assert version.LifecycleSource == doc.Window
             assert version.LifecyclePhase == doc.getObject(phase_name)
             assert version.LifecyclePhase.Label == phase_label
-            assert version.LifecyclePhase.Group == [*version.Hosts, doc.LifecycleChanges]
-            assert doc.LifecycleChanges.Group == [phase_change_result(version)]
+            assert version.LifecyclePhase.Group == version.Hosts
+            assert version.Group == [phase_change_result(version)]
             resized = compare_walls(doc.Wall, version.Hosts[0])
             check_close(resized.demolition_m3, demolition_m3)
             check_close(resized.infill_m3, infill_m3)
@@ -294,7 +320,8 @@ def check_phase_change_drawing():
         phase = create_phase(doc, "Window expansion")
         version = create_window_version(doc.Window, phase)
         result = phase_change_result(version)
-        assert doc.LifecycleChanges.Group == [result] and change_window(result) == version
+        assert version.Group == [result] and change_window(result) == version
+        assert result not in version.OutList and version in result.OutList
         assert result.DemolitionVolume.Value == result.InfillVolume.Value == 0
         version.Width = 1500
         version.Height = 800
@@ -304,8 +331,17 @@ def check_phase_change_drawing():
 
         assert show_phase_change_solids(version) == result
         solids = {obj.ChangePreviewShape: obj for obj in preview_solids(result)}
-        assert all(obj.Visibility for obj in solids.values())
+        assert result.Visibility and all(obj.Visibility for obj in solids.values())
         assert not version.Visibility and not version.Hosts[0].Visibility
+        for obj in (result, *solids.values()):
+            assert obj.Placement == version.Placement
+        wall_bounds = version.Hosts[0].Shape.BoundBox
+        for axis in ("XMin", "XMax", "ZMin", "ZMax"):
+            check_close(getattr(result.Shape.BoundBox, axis), getattr(wall_bounds, axis))
+        for key in ("DemolitionShape", "InfillShape", "RetainedShape"):
+            bounds = getattr(result, key).BoundBox
+            for axis in ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"):
+                check_close(getattr(solids[key].Shape.BoundBox, axis), getattr(bounds, axis))
         check_close(solids["DemolitionShape"].Shape.Volume / 1e9, 0.144)
         check_close(solids["InfillShape"].Shape.Volume / 1e9, 0.108)
         assert solids["RetainedShape"].Shape.Solids
@@ -352,7 +388,7 @@ def check_phase_change_drawing():
         edit_phase(phase, "Window change check")
         show_window_phase(doc, None)
         doc.recompute()
-        assert all(not obj.Visibility for obj in solids.values())
+        assert not result.Visibility and all(not obj.Visibility for obj in solids.values())
         assert doc.Window.Visibility and doc.Wall.Visibility
         assert view.Caption == phase.Label and len(view.getVisibleEdges()) == edge_count
         result_name, view_name = result.Name, view.Name
@@ -368,6 +404,19 @@ def check_phase_change_drawing():
             assert len(preview_solids(result)) == 3
             check_close(result.DemolitionVolume.Value / 1e9, 0.144)
             check_close(result.InfillVolume.Value / 1e9, 0.108)
+
+            moving_shapes = {obj: obj.Shape.copy() for obj in (result, *preview_solids(result))}
+            transform = App.Placement(App.Vector(3200, -1800, 300),
+                                      App.Rotation(App.Vector(0, 0, 1), 37))
+            for wall in (result.BeforeWall, result.AfterWall):
+                wall.Placement = transform.multiply(wall.Placement)
+            doc.recompute()
+            assert result.isValid()
+            for obj, original in moving_shapes.items():
+                assert obj.Placement == result.ChangeWindow.Placement
+                expected = _placed(original, transform).BoundBox
+                for axis in ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"):
+                    check_close(getattr(obj.Shape.BoundBox, axis), getattr(expected, axis))
     finally:
         App.closeDocument(doc.Name)
 

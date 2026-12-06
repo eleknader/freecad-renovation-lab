@@ -40,30 +40,64 @@ def phase_change_result(window):
     return next((obj for obj in window.InList if getattr(obj, "ChangeWindow", None) == window), None)
 
 
+def _has_comparison_inputs(result):
+    before, after = result.PreviousWindow, result.ChangeWindow
+    phase = result.TargetPhase
+    return bool(before and after and before.Base and after.Base
+                and result.BeforeWall and result.AfterWall and is_phase(phase)
+                and getattr(after, "LifecyclePhase", None) == phase
+                and before.Hosts == [result.BeforeWall] and after.Hosts == [result.AfterWall])
+
+
+def change_wall_frame(result):
+    wall = result.AfterWall
+    parent_to_model = wall.getGlobalPlacement().multiply(wall.Placement.inverse())
+    return parent_to_model.multiply(_wall_frame(wall))
+
+
+def _set_window_shape(obj, window, shape):
+    frame = window.getGlobalPlacement()
+    if obj.Placement != frame:
+        obj.Placement = frame
+    if shape.isNull():
+        obj.Shape = shape
+    else:
+        # A feature stores its outer shape placement separately from its geometry.
+        local = Part.makeCompound([_placed(shape, frame.inverse())])
+        local.Placement = frame
+        obj.Shape = local
+
+
 class PhaseChangeGeometry:
     def execute(self, obj):
         try:
-            self._update_shapes(obj)
+            if _has_comparison_inputs(obj):
+                self._update_shapes(obj)
+            else:
+                self._clear_geometry(obj)
         except (ValueError, Part.OCCError):
             # A broken dependency must not leave the previous quantities on the drawing.
-            for prop in ("Shape", "RetainedShape", "DemolitionShape", "InfillShape"):
-                if prop not in obj.PropertiesList:
-                    continue
-                setattr(obj, prop, Part.Shape())
-            for prop in ("RetainedVolume", "DemolitionVolume", "InfillVolume"):
-                setattr(obj, prop, 0)
+            self._clear_geometry(obj)
             raise
         finally:
             _update_tree_visibility(obj)
 
     @staticmethod
+    def _clear_geometry(obj):
+        for prop in ("Shape", "RetainedShape", "DemolitionShape", "InfillShape"):
+            shape = getattr(obj, prop, None)
+            if shape is not None and not shape.isNull():
+                setattr(obj, prop, Part.Shape())
+        for prop in ("RetainedVolume", "DemolitionVolume", "InfillVolume"):
+            if getattr(obj, prop).Value:
+                setattr(obj, prop, 0)
+        if obj.Visibility:
+            obj.Visibility = False
+
+    @staticmethod
     def _update_shapes(obj):
-        if not obj.PreviousWindow or not obj.ChangeWindow:
-            raise ValueError("The preceding and proposed windows are required for phase changes.")
-        if obj.PreviousWindow.Hosts != [obj.BeforeWall] or obj.ChangeWindow.Hosts != [obj.AfterWall]:
-            raise ValueError("The window hosts changed. Run Show Phase Changes again.")
         before, after = model_shape(obj.BeforeWall), model_shape(obj.AfterWall)
-        frame = _wall_frame(obj.AfterWall)
+        frame = change_wall_frame(obj)
         inverse = frame.inverse()
         before_bounds = _placed(before, inverse).BoundBox
         bounds = _placed(after, inverse).BoundBox
@@ -79,7 +113,7 @@ class PhaseChangeGeometry:
         edges = [edge for wire in _section(retained, inverse, plane) for edge in wire.Edges]
         edges.extend(_hatched_edges(demolition, inverse, plane, bounds.YLength, 1))
         edges.extend(_hatched_edges(infill, inverse, plane, bounds.YLength, -1))
-        obj.Shape = _placed(Part.makeCompound(edges), frame)
+        _set_window_shape(obj, obj.ChangeWindow, _placed(Part.makeCompound(edges), frame))
         if "RetainedShape" in obj.PropertiesList:
             obj.RetainedShape = retained
         obj.DemolitionShape = demolition
@@ -93,6 +127,13 @@ class PhaseChangeGeometry:
 
     def loads(self, _state):
         pass
+
+    def onDocumentRestored(self, obj):
+        if App.GuiUp:
+            from PySide import QtCore
+
+            doc_name, name = obj.Document.Name, obj.Name
+            QtCore.QTimer.singleShot(0, lambda: _restore_preview(doc_name, name))
 
 
 def _section(shape, inverse, plane):
@@ -153,23 +194,79 @@ def _update_tree_visibility(result):
     visible = bool(result.DemolitionVolume.Value or result.InfillVolume.Value)
     if result.ViewObject.ShowInTree != visible:
         result.ViewObject.ShowInTree = visible
-    group = next((obj for obj in result.InList if getattr(obj, "PhaseChangeGroup", False)), None)
-    if group is not None:
-        visible = any(obj.ViewObject.ShowInTree for obj in group.Group)
-        if group.ViewObject.ShowInTree != visible:
-            group.ViewObject.ShowInTree = visible
 
 
-def _change_group(phase):
-    group = next((obj for obj in phase.Group if getattr(obj, "PhaseChangeGroup", False)), None)
-    if group is None:
-        group = phase.Document.addObject("App::DocumentObjectGroup", "LifecycleChanges")
-        group.Label = "Changes"
-        group.addProperty("App::PropertyBool", "PhaseChangeGroup", "Lifecycle")
-        group.PhaseChangeGroup = True
-        group.setEditorMode("PhaseChangeGroup", 2)
-        phase.addObject(group)
-    return group
+class PhaseChangeView:
+    def doubleClicked(self, view):
+        if not _has_comparison_inputs(view.Object):
+            return False
+        _queue_preview(view.Object, from_double_click=True)
+        return True
+
+    def dumps(self):
+        return None
+
+    def loads(self, _state):
+        pass
+
+
+def _ensure_preview_view(result):
+    """Keep the TechDraw projection out of 3D while the tree row is visible."""
+    if not App.GuiUp:
+        return
+    from pivy import coin
+
+    view = result.ViewObject
+    if type(view.Proxy) is not PhaseChangeView:
+        view.Proxy = PhaseChangeView()
+    root = view.RootNode
+    name = "RenovationDrawingSource"
+    if any(str(root.getChild(index).getName()) == name for index in range(root.getNumChildren())):
+        return
+    style = coin.SoDrawStyle()
+    style.setName(name)
+    style.style = coin.SoDrawStyle.INVISIBLE
+    style.setOverride(True)
+    root.insertChild(style, 0)
+
+
+def _restore_preview_view(result):
+    _ensure_preview_view(result)
+    if type(result.Proxy) is not PhaseChangeGeometry:
+        result.Proxy = PhaseChangeGeometry()
+    if not _has_comparison_inputs(result):
+        result.Visibility = False
+        if not result.isValid() or not result.Shape.isNull():
+            result.touch()
+            result.Document.recompute([result])
+    elif result.Visibility and not preview_solids(result):
+        # Older files could save the tree row as visible before creating its preview.
+        result.Visibility = False
+    _update_preview_visibility(result)
+
+
+def _restore_preview(doc_name, name):
+    doc = App.listDocuments().get(doc_name)
+    result = doc.getObject(name) if doc else None
+    if result is not None and "ChangeWindow" in result.PropertiesList:
+        _restore_preview_view(result)
+
+
+def _attach_change_to_window(result, window):
+    if "Group" not in window.PropertiesList:
+        # BIM's native view provider already claims Group entries. The hidden
+        # link keeps that tree relationship out of the recompute graph.
+        window.addProperty("App::PropertyLinkListHidden", "Group", "Lifecycle",
+                           "Derived change geometry displayed under this window")
+        window.setEditorMode("Group", 2)
+    if result not in window.Group:
+        window.Group = [*window.Group, result]
+        result.touch()
+    for group in result.InList:
+        if getattr(group, "PhaseChangeGroup", False):
+            group.removeObject(result)
+            if not group.Group:
+                group.Document.removeObject(group.Name)
 
 
 def ensure_phase_change(window):
@@ -178,6 +275,9 @@ def ensure_phase_change(window):
     if preceding is None:
         raise ValueError("Select a window version with a preceding wall state.")
     result = phase_change_result(window) or _add_result(window)
+    if type(result.Proxy) is not PhaseChangeGeometry:
+        result.Proxy = PhaseChangeGeometry()
+        result.touch()
     # Older drawings link back to the phase. Group ownership requires a hidden backlink.
     if result.getTypeIdOfProperty("TargetPhase") != "App::PropertyLinkHidden":
         result.removeProperty("TargetPhase")
@@ -198,9 +298,8 @@ def ensure_phase_change(window):
                         ("AfterWall", window.Hosts[0]), ("TargetPhase", phase)):
         if getattr(result, prop) != value:
             setattr(result, prop, value)
-    group = _change_group(phase)
-    if result not in group.Group:
-        group.addObject(result)
+    _attach_change_to_window(result, window)
+    _ensure_preview_view(result)
     _update_tree_visibility(result)
     return result
 
@@ -212,8 +311,13 @@ def phase_windows(phase):
 class PhaseChangeSolid:
     def execute(self, obj):
         source = obj.ChangeComparison
-        shape = getattr(source, obj.ChangePreviewShape) if source else Part.Shape()
-        obj.Shape = shape if shape.Solids else Part.Shape()
+        if source and _has_comparison_inputs(source):
+            shape = getattr(source, obj.ChangePreviewShape)
+            _set_window_shape(obj, source.ChangeWindow, shape if shape.Solids else Part.Shape())
+        else:
+            obj.Shape = Part.Shape()
+            if obj.Visibility:
+                obj.Visibility = False
 
     def dumps(self):
         return None
@@ -224,6 +328,97 @@ class PhaseChangeSolid:
 
 def preview_solids(result):
     return [obj for obj in result.InList if getattr(obj, "ChangeComparison", None) == result]
+
+
+def _sync_preview_visibility(result):
+    for solid in preview_solids(result):
+        if solid.Visibility != result.Visibility:
+            solid.Visibility = result.Visibility
+
+
+def _update_preview_visibility(result):
+    solids = preview_solids(result)
+    if result.Visibility and _has_comparison_inputs(result) and (
+            len(solids) < 3 or result.ChangeWindow.Visibility
+            or result.AfterWall.Visibility):
+        _queue_preview(result)
+    else:
+        _sync_preview_visibility(result)
+
+
+def _queue_preview(result, *, from_double_click=False):
+    from PySide import QtCore
+
+    doc_name, name = result.Document.Name, result.Name
+    QtCore.QTimer.singleShot(0, lambda: _open_preview(doc_name, name, from_double_click))
+
+
+def _open_preview(doc_name, name, from_double_click):
+    import FreeCADGui as Gui
+
+    doc = App.listDocuments().get(doc_name)
+    result = doc.getObject(name) if doc else None
+    if result is None or "ChangeWindow" not in result.PropertiesList or not _has_comparison_inputs(result):
+        return
+    if not from_double_click and not result.Visibility:
+        return
+    try:
+        show_phase_change_solids(result.ChangeWindow)
+    except (ValueError, RuntimeError, Part.OCCError) as error:
+        result.Visibility = False
+        App.Console.PrintError(f"Show Phase Changes: {error}\n")
+        return
+    if doc == App.ActiveDocument:
+        Gui.activateView("Gui::View3DInventor", True)
+
+
+class PhasePreviewObserver:
+    def slotChangedObject(self, obj, prop):
+        if prop != "Visibility" or obj.Document.Restoring:
+            return
+        if "ChangeWindow" in obj.PropertiesList:
+            _update_preview_visibility(obj)
+            return
+        if obj.Visibility:
+            return
+        if getattr(obj, "LifecycleTimeline", False):
+            phases = obj.Group
+        elif "LifecycleOrder" in obj.PropertiesList and is_phase(obj):
+            phases = [obj]
+        else:
+            return
+        for phase in phases:
+            if is_phase(phase):
+                for window in phase_windows(phase):
+                    result = phase_change_result(window)
+                    if result is not None:
+                        result.Visibility = False
+                        _sync_preview_visibility(result)
+
+
+def install_preview_observer():
+    import FreeCADGui as Gui
+
+    from .lifecycle import install_membership_observer
+
+    name = "_renovation_preview_observer"
+    # Replace the observer from earlier development reloads. Observing GUI
+    # changes can expose a generic Python view provider to native BIM objects.
+    previous_gui = getattr(Gui, name, None)
+    if previous_gui is not None:
+        Gui.removeDocumentObserver(previous_gui)
+        delattr(Gui, name)
+    previous = getattr(App, name, None)
+    if previous is not None:
+        App.removeDocumentObserver(previous)
+    observer = PhasePreviewObserver()
+    App.addDocumentObserver(observer)
+    setattr(App, name, observer)
+    install_membership_observer()
+    for doc in App.listDocuments().values():
+        for result in doc.Objects:
+            if "ChangeWindow" in result.PropertiesList:
+                _restore_preview_view(result)
 
 
 def _ensure_solids(result):
@@ -240,18 +435,20 @@ def _ensure_solids(result):
             solid.ChangePreviewShape = prop
             solid.setEditorMode("ChangeComparison", 2)
             solid.setEditorMode("ChangePreviewShape", 2)
-            solid.Proxy = PhaseChangeSolid()
             if App.GuiUp:
                 solid.ViewObject.ShowInTree = False
                 solid.ViewObject.ShapeColor = color
                 solid.ViewObject.Selectable = False
             solids[prop] = solid
-    return solids.values()
+        solid = solids[prop]
+        if type(solid.Proxy) is not PhaseChangeSolid:
+            solid.Proxy = PhaseChangeSolid()
+            solid.touch()
 
 
-def hide_change_solids(doc):
+def hide_phase_previews(doc):
     for obj in doc.Objects:
-        if "ChangePreviewShape" in obj.PropertiesList and obj.Visibility:
+        if obj.Visibility and ("ChangeWindow" in obj.PropertiesList or "ChangeComparison" in obj.PropertiesList):
             obj.Visibility = False
 
 
@@ -266,13 +463,19 @@ def show_phase_change_solids(window):
         doc.recompute()
         if not result.isValid() or result.Shape.isNull():
             raise ValueError("The wall states could not be compared. See Report View for details.")
-        solids = _ensure_solids(result)
+        _ensure_solids(result)
         doc.recompute()
+        if App.GuiUp:
+            from .lifecycle import _timeline
+
+            for group in (_timeline(doc), result.TargetPhase):
+                if not group.Visibility:
+                    group.Visibility = True
         _show_window_phase(doc, result.TargetPhase)
         result.AfterWall.Visibility = False
         window.Visibility = False
-        for solid in solids:
-            solid.Visibility = True
+        result.Visibility = True
+        _sync_preview_visibility(result)
         doc.commitTransaction()
     except Exception:
         doc.abortTransaction()
@@ -302,3 +505,10 @@ def show_phase_changes(window, page=None):
         doc.abortTransaction()
         raise
     return result, view
+
+
+if App.GuiUp:
+    from PySide import QtCore
+
+    # Register once the GUI is ready, including after a development reload.
+    QtCore.QTimer.singleShot(0, install_preview_observer)

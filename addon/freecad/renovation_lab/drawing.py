@@ -4,7 +4,7 @@ from pathlib import Path
 
 import FreeCAD as App
 
-from .opening import _placed, _wall_frame, mark_output, output
+from .opening import _placed, mark_output, output
 
 SCALE = 0.02
 
@@ -14,8 +14,24 @@ def phase_change_elevation(result):
                  and view.isDerivedFrom("TechDraw::DrawViewPart") and view.Source == [result]), None)
 
 
+def hide_deleted_phase_elevation(result):
+    view = phase_change_elevation(result)
+    if view is None:
+        return
+    # A native TechDraw projection can still be computing in the background.
+    # Preserve the drawing objects and let FreeCAD clear the deleted source link.
+    view.Visibility = False
+    view.setExpression("Caption", None)
+    for dependent in view.InList:
+        if (dependent.Name.startswith("PhaseChangeLegend")
+                and dependent.isDerivedFrom("TechDraw::DrawViewAnnotation")):
+            dependent.Visibility = False
+
+
 def add_phase_change_elevation(result, page=None):
     """Place the retained outline and both hatch patterns in one native view."""
+    from .phase_changes import change_wall_frame
+
     doc = result.Document
     if page is None:
         page = doc.addObject("TechDraw::DrawPage", "PhaseChangeSheet")
@@ -25,7 +41,7 @@ def add_phase_change_elevation(result, page=None):
                                 / "Default_Template_A4_Landscape.svg")
         page.Template = template
 
-    frame = _wall_frame(result.AfterWall)
+    frame = change_wall_frame(result)
     bounds = _placed(result.Shape, frame.inverse()).BoundBox
     sheet_width = getattr(page.Template.Width, "Value", page.Template.Width)
     sheet_height = getattr(page.Template.Height, "Value", page.Template.Height)

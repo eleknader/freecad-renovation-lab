@@ -3,7 +3,7 @@
 import FreeCAD as App
 
 from .geometry import compare_walls
-from .lifecycle import _set_membership, is_phase
+from .lifecycle import _set_membership, is_phase, phase_members, phases
 from .opening import make_rectangular_wall, resolve
 
 
@@ -41,10 +41,25 @@ def _phase_order(window):
     return phase.LifecycleOrder if is_phase(phase) else 0
 
 
+def window_version_phases(window):
+    """Include the phase of a membership-only window so it can be converted in place."""
+    if not can_version_window(window):
+        return []
+    current = getattr(window, "LifecyclePhase", None)
+    order = _phase_order(window)
+    convertible = window == _original(window)
+    return [phase for phase in phases(window.Document)
+            if phase.LifecycleOrder > order or (convertible and phase == current)]
+
+
 def window_version_sources(doc):
     """Find the native original windows with versions in this document."""
-    return {_original(window) for window in doc.Objects if getattr(window, "LifecycleSource", None)
-            and can_version_window(window) and is_phase(window.LifecyclePhase)}
+    versions = {_original(window) for window in doc.Objects if getattr(window, "LifecycleSource", None)
+                and can_version_window(window) and is_phase(window.LifecyclePhase)}
+    # A comparison can retain the original after the last version was deleted.
+    versions.update(_original(obj.PreviousWindow) for obj in doc.Objects
+                    if "ChangeWindow" in obj.PropertiesList and can_version_window(obj.PreviousWindow))
+    return versions
 
 
 def show_window_phase(doc, phase):
@@ -65,9 +80,9 @@ def show_window_phase(doc, phase):
 
 
 def _show_window_phase(doc, phase):
-    from .phase_changes import hide_change_solids
+    from .phase_changes import hide_phase_previews
 
-    hide_change_solids(doc)
+    hide_phase_previews(doc)
     for original in window_version_sources(doc):
         versions = window_versions(original)
         active = window_for_phase(versions, phase)
@@ -78,7 +93,50 @@ def _show_window_phase(doc, phase):
         if active is not None:
             active.Hosts[0].Visibility = True
             active.Visibility = True
-            active.Base.Visibility = False
+            if active.Base:
+                active.Base.Visibility = False
+
+
+def remove_phase_versions(phase):
+    """Remove the native versions and generated geometry owned by a deleted phase."""
+    from .drawing import hide_deleted_phase_elevation
+    from .phase_changes import previous_window, preview_solids
+
+    doc = phase.Document
+    versions = [obj for obj in phase_members(phase) if "LifecycleSource" in obj.PropertiesList]
+    windows = {obj for obj in versions if getattr(obj, "IfcType", None) == "Window"}
+    comparisons = [obj for obj in doc.Objects if "ChangeWindow" in obj.PropertiesList]
+    owned = [obj for obj in comparisons if obj.TargetPhase == phase or obj.ChangeWindow in windows]
+    affected = [obj for obj in comparisons if obj not in owned and obj.PreviousWindow in windows]
+    visible = {window for window in windows
+               if window.Visibility or any(host.Visibility for host in window.Hosts)}
+    visible.update(result.ChangeWindow for result in owned
+                   if result.Visibility and result.ChangeWindow in windows)
+    sources_to_show = {window.LifecycleSource for window in visible
+                       if can_version_window(window.LifecycleSource)}
+
+    sketches = {window.Base for window in windows
+                if window.Base and window.Base.isDerivedFrom("Sketcher::SketchObject")
+                and window.Base != getattr(window.LifecycleSource, "Base", None)
+                and all(parent in windows for parent in window.Base.InList)}
+    for result in owned:
+        hide_deleted_phase_elevation(result)
+        for solid in preview_solids(result):
+            doc.removeObject(solid.Name)
+        doc.removeObject(result.Name)
+    for obj in (*windows, *(obj for obj in versions if obj not in windows), *sketches):
+        doc.removeObject(obj.Name)
+
+    for result in affected:
+        preceding = previous_window(result.ChangeWindow)
+        result.PreviousWindow = preceding
+        result.BeforeWall = preceding.Hosts[0] if preceding is not None else None
+    for source in sources_to_show:
+        earlier = [window for window in window_versions(source) if _phase_order(window) < phase.LifecycleOrder]
+        if earlier:
+            previous = max(earlier, key=_phase_order)
+            previous.Hosts[0].Visibility = True
+            previous.Visibility = True
 
 
 def create_window_version(selected, phase):
@@ -95,8 +153,7 @@ def create_window_version(selected, phase):
         if candidate.LifecyclePhase == phase:
             return candidate
 
-    preceding = getattr(selected, "LifecyclePhase", None)
-    if is_phase(preceding) and preceding.LifecycleOrder >= phase.LifecycleOrder:
+    if phase not in window_version_phases(selected):
         raise ValueError("Choose a later phase than the selected window's phase.")
 
     source = resolve(selected)
@@ -108,6 +165,8 @@ def create_window_version(selected, phase):
 
     doc.openTransaction("Create Window Phase Version")
     try:
+        if getattr(selected, "LifecyclePhase", None) == phase:
+            _set_membership(doc, [selected], None)
         wall = make_rectangular_wall(source)
         wall.Label = f"{_original(source.wall).Label} · phase version"
         wall.IfcType = source.wall.IfcType
