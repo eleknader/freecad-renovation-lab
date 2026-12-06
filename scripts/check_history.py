@@ -17,6 +17,9 @@ from freecad.renovation_lab.lifecycle import (
     assign_phase, create_phase, edit_phase, install_membership_observer, is_phase, phase_members,
 )
 from freecad.renovation_lab.opening import Dimensions
+from freecad.renovation_lab.phase_changes import (
+    change_window, phase_change_result, preview_solids, show_phase_changes, show_phase_change_solids,
+)
 from freecad.renovation_lab.window_version import create_window_version, show_window_phase
 
 VOLUMES = (3.402, 3.078, 2.862)
@@ -219,7 +222,8 @@ def check_window_version():
         assert not getattr(original, "LifecyclePhase", None)
         assert version.LifecycleSource == original and wall.LifecycleSource == original_wall
         assert set(phase_members(phase)) == {wall, version}
-        assert phase.Group == [wall]
+        assert phase.Group == [wall, doc.LifecycleChanges]
+        assert doc.LifecycleChanges.Group == [phase_change_result(version)]
         assert create_window_version(original, phase) == version
         check_close(compare_walls(original_wall, wall).demolition_m3, 0)
         version_name, wall_name = version.Name, wall.Name
@@ -273,11 +277,97 @@ def check_window_version():
             assert version.LifecycleSource == doc.Window
             assert version.LifecyclePhase == doc.getObject(phase_name)
             assert version.LifecyclePhase.Label == phase_label
-            assert version.LifecyclePhase.Group == version.Hosts
+            assert version.LifecyclePhase.Group == [*version.Hosts, doc.LifecycleChanges]
+            assert doc.LifecycleChanges.Group == [phase_change_result(version)]
             resized = compare_walls(doc.Wall, version.Hosts[0])
             check_close(resized.demolition_m3, demolition_m3)
             check_close(resized.infill_m3, infill_m3)
             check_window_phase_exchange(doc, version, Path(directory))
+    finally:
+        App.closeDocument(doc.Name)
+
+
+def check_phase_change_drawing():
+    doc = App.openDocument(os.environ["RENOVATION_REFERENCE_MODEL"])
+    doc.UndoMode = 1
+    try:
+        phase = create_phase(doc, "Window expansion")
+        version = create_window_version(doc.Window, phase)
+        result = phase_change_result(version)
+        assert doc.LifecycleChanges.Group == [result] and change_window(result) == version
+        assert result.DemolitionVolume.Value == result.InfillVolume.Value == 0
+        version.Width = 1500
+        version.Height = 800
+        doc.recompute()
+        assert change_window(phase) == change_window(version.Hosts[0]) == version
+        assert change_window(doc.Window) is None
+
+        assert show_phase_change_solids(version) == result
+        solids = {obj.ChangePreviewShape: obj for obj in preview_solids(result)}
+        assert all(obj.Visibility for obj in solids.values())
+        assert not version.Visibility and not version.Hosts[0].Visibility
+        check_close(solids["DemolitionShape"].Shape.Volume / 1e9, 0.144)
+        check_close(solids["InfillShape"].Shape.Volume / 1e9, 0.108)
+        assert solids["RetainedShape"].Shape.Solids
+        names = [obj.Name for obj in doc.Objects]
+        assert show_phase_change_solids(version) == result
+        assert [obj.Name for obj in doc.Objects] == names
+
+        updated, view = show_phase_changes(version)
+        assert updated == result
+        assert result.BeforeWall == doc.Wall and result.AfterWall == version.Hosts[0]
+        assert result.PreviousWindow == doc.Window and result.TargetPhase == phase
+        assert view.Source == [result] and view.Caption == phase.Label
+        assert result.DemolitionShape.Solids and result.InfillShape.Solids
+        check_close(result.DemolitionVolume.Value / 1e9, 0.144)
+        check_close(result.InfillVolume.Value / 1e9, 0.108)
+        edge_count = len(view.getVisibleEdges())
+        assert edge_count > 12
+
+        view.X = 120
+        view.Scale = 0.015
+        names = [obj.Name for obj in doc.Objects]
+        assert show_phase_changes(version) == (result, view)
+        assert [obj.Name for obj in doc.Objects] == names
+        assert view.X.Value == 120 and view.Scale == 0.015
+
+        doc.openTransaction("Restore original window height")
+        version.Height = doc.Window.Height
+        doc.recompute()
+        doc.commitTransaction()
+        assert view.getVisibleEdges() and not result.InfillShape.Solids
+        assert solids["InfillShape"].Shape.isNull()
+        check_close(result.InfillVolume.Value, 0)
+        doc.undo()
+        doc.recompute()
+        assert len(view.getVisibleEdges()) == edge_count
+        check_close(solids["InfillShape"].Shape.Volume / 1e9, 0.108)
+        check_close(result.InfillVolume.Value / 1e9, 0.108)
+        doc.redo()
+        doc.recompute()
+        check_close(result.InfillVolume.Value, 0)
+        doc.undo()
+        doc.recompute()
+
+        edit_phase(phase, "Window change check")
+        show_window_phase(doc, None)
+        doc.recompute()
+        assert all(not obj.Visibility for obj in solids.values())
+        assert doc.Window.Visibility and doc.Wall.Visibility
+        assert view.Caption == phase.Label and len(view.getVisibleEdges()) == edge_count
+        result_name, view_name = result.Name, view.Name
+        with TemporaryDirectory() as directory:
+            saved = Path(directory) / "PhaseChanges.FCStd"
+            doc.saveAs(str(saved))
+            App.closeDocument(doc.Name)
+            doc = App.openDocument(str(saved))
+            result, view = doc.getObject(result_name), doc.getObject(view_name)
+            assert view.Source == [result] and view.Caption == "Window change check"
+            assert view.X.Value == 120 and view.Scale == 0.015
+            assert len(view.getVisibleEdges()) == edge_count
+            assert len(preview_solids(result)) == 3
+            check_close(result.DemolitionVolume.Value / 1e9, 0.144)
+            check_close(result.InfillVolume.Value / 1e9, 0.108)
     finally:
         App.closeDocument(doc.Name)
 
@@ -383,6 +473,7 @@ def main():
         App.closeDocument(reference.Name)
     check_project_lifecycle()
     check_window_version()
+    check_phase_change_drawing()
     qt_application.processEvents()
     print("OPENING_HISTORY_CHECK_OK")
 

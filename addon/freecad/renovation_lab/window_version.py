@@ -49,6 +49,25 @@ def window_version_sources(doc):
 
 def show_window_phase(doc, phase):
     """Display one state of each versioned window and its corresponding host."""
+    from .phase_changes import ensure_phase_change, phase_windows
+
+    doc.openTransaction("Set Active Phase")
+    try:
+        if phase is not None:
+            for window in phase_windows(phase):
+                ensure_phase_change(window)
+        doc.recompute()
+        _show_window_phase(doc, phase)
+        doc.commitTransaction()
+    except Exception:
+        doc.abortTransaction()
+        raise
+
+
+def _show_window_phase(doc, phase):
+    from .phase_changes import hide_change_solids
+
+    hide_change_solids(doc)
     for original in window_version_sources(doc):
         versions = window_versions(original)
         active = window_for_phase(versions, phase)
@@ -64,6 +83,8 @@ def show_window_phase(doc, phase):
 
 def create_window_version(selected, phase):
     """Create or find the editable window representing this element in the phase."""
+    from .phase_changes import ensure_phase_change, phase_change_result
+
     doc = selected.Document
     if doc != App.ActiveDocument or not is_phase(phase) or phase.Document != doc:
         raise ValueError("Select a phase from the active document.")
@@ -103,12 +124,13 @@ def create_window_version(selected, phase):
         volumes = compare_walls(source.wall, wall)
         if not window.Shape.Solids or max(volumes.demolition_m3, volumes.infill_m3) > 1e-8:
             raise ValueError("The native phase version could not reproduce the source window opening.")
+        ensure_phase_change(window)
+        for later in window_versions(window)[1:]:
+            if _phase_order(later) > phase.LifecycleOrder and phase_change_result(later):
+                ensure_phase_change(later)
+        doc.recompute()
         if App.GuiUp:
-            source.wall.Visibility = False
-            selected.Visibility = False
-            wall.Visibility = True
-            window.Visibility = True
-            window.Base.Visibility = False
+            _show_window_phase(doc, phase)
         doc.commitTransaction()
     except Exception:
         doc.abortTransaction()

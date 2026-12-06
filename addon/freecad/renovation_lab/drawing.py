@@ -4,9 +4,52 @@ from pathlib import Path
 
 import FreeCAD as App
 
-from .opening import _placed, mark_output, output
+from .opening import _placed, _wall_frame, mark_output, output
 
 SCALE = 0.02
+
+
+def phase_change_elevation(result):
+    return next((view for view in result.InList if view.Name.startswith("PhaseChangeElevation")
+                 and view.isDerivedFrom("TechDraw::DrawViewPart") and view.Source == [result]), None)
+
+
+def add_phase_change_elevation(result, page=None):
+    """Place the retained outline and both hatch patterns in one native view."""
+    doc = result.Document
+    if page is None:
+        page = doc.addObject("TechDraw::DrawPage", "PhaseChangeSheet")
+        page.Label = "Phase changes"
+        template = doc.addObject("TechDraw::DrawSVGTemplate", "PhaseChangeTemplate")
+        template.Template = str(Path(App.getResourceDir()) / "Mod/TechDraw/Templates"
+                                / "Default_Template_A4_Landscape.svg")
+        page.Template = template
+
+    frame = _wall_frame(result.AfterWall)
+    bounds = _placed(result.Shape, frame.inverse()).BoundBox
+    sheet_width = getattr(page.Template.Width, "Value", page.Template.Width)
+    sheet_height = getattr(page.Template.Height, "Value", page.Template.Height)
+    view = doc.addObject("TechDraw::DrawViewPart", "PhaseChangeElevation")
+    view.Label = "Change elevation"
+    page.addView(view)
+    view.Source = [result]
+    view.Direction = frame.Rotation.multVec(App.Vector(0, -1, 0))
+    view.XDirection = frame.Rotation.multVec(App.Vector(1, 0, 0))
+    view.X = sheet_width / 2
+    view.Y = sheet_height / 2 + 5
+    view.ScaleType = "Custom"
+    view.Scale = min(SCALE, (sheet_width - 30) / bounds.XLength, (sheet_height - 45) / bounds.ZLength)
+    view.setExpression("Caption", f"{result.TargetPhase.Name}.Label")
+    if App.GuiUp:
+        view.ViewObject.KeepLabel = True
+
+    legend = doc.addObject("TechDraw::DrawViewAnnotation", "PhaseChangeLegend")
+    legend.Label = "Change legend"
+    legend.Text = ["/  Demolition          \\  Infill"]
+    page.addView(legend)
+    legend.setExpression("X", f"{view.Name}.X")
+    legend.setExpression("Y", f"{view.Name}.Y - {view.Name}.Scale * {bounds.ZLength / 2} mm - 16 mm")
+    return view
 
 
 def hide_reference_comparison(wall):

@@ -11,10 +11,7 @@ RELOAD_COMMAND = "RenovationLab_ReloadCode"
 LIFECYCLE_COMMANDS = (
     "RenovationLab_CreatePhase", "RenovationLab_PhaseProperties", "RenovationLab_AssignObjectsToPhase",
     "RenovationLab_CreateWindowVersion", "RenovationLab_SetActivePhase",
-    "RenovationLab_ExportPhase",
-)
-PLANNED_COMMANDS = (
-    ("RenovationLab_ShowPhaseChanges", "Show Phase Changes"),
+    "RenovationLab_ShowPhaseChanges", "RenovationLab_CreateChangeDrawing", "RenovationLab_ExportPhase",
 )
 
 
@@ -61,7 +58,7 @@ class BIMRenovationTools:
 
 class LifecycleMenu:
     def GetCommands(self):
-        return (*LIFECYCLE_COMMANDS, *(command for command, _ in PLANNED_COMMANDS))
+        return LIFECYCLE_COMMANDS
 
     def GetResources(self):
         return {"MenuText": "Lifecycle", "ToolTip": "Manage the project's building lifecycle phases."}
@@ -70,28 +67,14 @@ class LifecycleMenu:
         return True
 
 
-class PlannedCommand:
-    def __init__(self, label):
-        self.label = label
-
-    def GetResources(self):
-        return {"MenuText": self.label, "ToolTip": "Planned lifecycle command."}
-
-    def IsActive(self):
-        return False
-
-    def Activated(self):
-        pass
-
-
 Gui.addCommand("RenovationLab_CreatePhase", CommandBinding("CreatePhase"))
 Gui.addCommand("RenovationLab_PhaseProperties", CommandBinding("PhaseProperties"))
 Gui.addCommand("RenovationLab_AssignObjectsToPhase", CommandBinding("AssignObjectsToPhase"))
 Gui.addCommand("RenovationLab_CreateWindowVersion", CommandBinding("CreateWindowVersion"))
 Gui.addCommand("RenovationLab_SetActivePhase", CommandBinding("SetActivePhase"))
+Gui.addCommand("RenovationLab_ShowPhaseChanges", CommandBinding("ShowPhaseChanges"))
+Gui.addCommand("RenovationLab_CreateChangeDrawing", CommandBinding("CreateChangeDrawing"))
 Gui.addCommand("RenovationLab_ExportPhase", CommandBinding("ExportWindowPhase"))
-for command, label in PLANNED_COMMANDS:
-    Gui.addCommand(command, PlannedCommand(label))
 Gui.addCommand("RenovationLab_Lifecycle", LifecycleMenu())
 
 # Retain existing command IDs for automation and older project macros.

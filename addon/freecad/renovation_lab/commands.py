@@ -228,6 +228,88 @@ class SetActivePhase:
             Gui.Selection.clearSelection()
 
 
+class ShowPhaseChanges:
+    def GetResources(self):
+        return {
+            "MenuText": "Show Phase Changes",
+            "ToolTip": "Show retained, demolished and infill wall geometry in 3D.",
+        }
+
+    def IsActive(self):
+        from .phase_changes import change_window
+
+        return change_window(_selected_object()) is not None
+
+    def Activated(self):
+        import Part
+        from PySide import QtWidgets
+
+        from .phase_changes import change_window, show_phase_change_solids
+
+        window = change_window(_selected_object())
+        if window is None:
+            return
+        try:
+            show_phase_change_solids(window)
+        except (ValueError, RuntimeError, Part.OCCError) as error:
+            QtWidgets.QMessageBox.warning(Gui.getMainWindow(), "Show Phase Changes", str(error))
+            return
+        Gui.activateView("Gui::View3DInventor", True)
+
+
+class CreateChangeDrawing:
+    def GetResources(self):
+        return {
+            "MenuText": "Create Change Drawing…",
+            "ToolTip": "Draw and measure wall demolition and infill for the selected window version.",
+        }
+
+    def IsActive(self):
+        from .phase_changes import change_window
+
+        return change_window(_selected_object()) is not None
+
+    def Activated(self):
+        import Part
+        from PySide import QtWidgets
+
+        from .drawing import phase_change_elevation
+        from .phase_changes import change_window, phase_change_result, show_phase_changes
+
+        window = change_window(_selected_object())
+        if window is None:
+            return
+        parent = Gui.getMainWindow()
+        title = "Create Change Drawing"
+        result = phase_change_result(window)
+        page = None
+        if result is None or phase_change_elevation(result) is None:
+            options = {"New TechDraw sheet": None}
+            options.update({f"{obj.Label} ({obj.Name})": obj for obj in window.Document.Objects
+                            if obj.isDerivedFrom("TechDraw::DrawPage") and obj.Template})
+            choice, accepted = QtWidgets.QInputDialog.getItem(
+                parent, title, "TechDraw sheet", list(options), 0, False
+            )
+            if not accepted:
+                return
+            page = options[choice]
+
+        try:
+            result, view = show_phase_changes(window, page)
+        except (ValueError, RuntimeError, Part.OCCError) as error:
+            QtWidgets.QMessageBox.warning(parent, title, str(error))
+            return
+
+        page = next((obj for obj in view.InList if obj.isDerivedFrom("TechDraw::DrawPage")), None)
+        if page:
+            page.ViewObject.show()
+        demolition = result.DemolitionVolume.Value / 1e9
+        infill = result.InfillVolume.Value / 1e9
+        Gui.getMainWindow().statusBar().showMessage(
+            f"{result.TargetPhase.Label}   Demolition {demolition:.3f} m³   Infill {infill:.3f} m³", 8000
+        )
+
+
 class ExportWindowPhase:
     def GetResources(self):
         return {

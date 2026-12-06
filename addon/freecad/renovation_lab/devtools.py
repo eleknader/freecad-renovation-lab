@@ -10,7 +10,7 @@ import FreeCADGui as Gui
 # Reload dependencies before the modules that import from them.
 RELOAD_ORDER = (
     "geometry", "opening", "drawing", "history", "lifecycle", "window_version",
-    "exchange", "opening_task", "commands",
+    "phase_changes", "exchange", "opening_task", "commands",
 )
 
 
