@@ -1,5 +1,8 @@
 """Export an opening phase as an IFC4.3 snapshot."""
 
+from types import SimpleNamespace
+from uuid import UUID, uuid5
+
 import FreeCAD as App
 
 from .geometry import compare_shapes, model_shape
@@ -38,13 +41,57 @@ def export_history_phase(phase, path):
                     phase.Opening, phase.Window, phase.WindowId, opening_status, "NEW", path)
 
 
+def export_window_phase(selected, phase, path):
+    """Export one native, versioned window together with its opening and host."""
+    from .window_version import window_for_phase, window_versions
+
+    versions = window_versions(selected)
+    if len(versions) < 2:
+        raise ValueError("Select a BIM window with a lifecycle version.")
+    window = window_for_phase(versions, phase)
+    if window is None:
+        raise ValueError("This window is absent from the selected phase.")
+    window.Document.recompute()
+    source = resolve(window)
+    opening_cut = source.gross.common(source.cut)
+    if not opening_cut.Solids:
+        raise ValueError("The window has no opening inside its host wall.")
+    original = versions[0]
+    ids, window_id = _window_snapshot_ids(original, window)
+    phase_name = phase.Label if phase else "Original"
+    status = "NEW" if phase and getattr(window, "LifecyclePhase", None) == phase else "EXISTING"
+    _write_snapshot(ids, phase_name, source.frame, source.wall, window, window, window_id,
+                    "EXISTING", status, path, opening_label=f"{original.Label} opening",
+                    opening_cut=opening_cut)
+
+
+def _window_snapshot_ids(original, window):
+    namespace = UUID(original.Document.Uid)
+
+    def object_id(obj):
+        return (getattr(obj, "GlobalId", "") or getattr(obj, "IfcData", {}).get("IfcUID")
+                or uuid5(namespace, obj.Name).hex)
+
+    ids = SimpleNamespace(
+        ProjectId=uuid5(namespace, "IFC snapshot: project").hex,
+        SiteId=uuid5(namespace, "IFC snapshot: site").hex,
+        BuildingId=uuid5(namespace, "IFC snapshot: building").hex,
+        StoreyId=uuid5(namespace, "IFC snapshot: storey").hex,
+        WallId=object_id(original.Hosts[0]),
+        OpeningId=uuid5(namespace, f"IFC snapshot: opening of {original.Name}").hex,
+    )
+    return ids, object_id(window)
+
+
 def _write_snapshot(ids, phase_name, placement, wall, opening, window, window_id,
-                    opening_status, window_status, path):
+                    opening_status, window_status, path, *, opening_label=None, opening_cut=None):
     import ifcopenshell.guid
     from ifcopenshell.api import aggregate, context, feature, geometry, project, pset, root, spatial, unit
+    from ifcopenshell.util.pset import get_template
     import numpy as np
 
     model = project.create_file(version="IFC4X3")
+    templates = get_template(model.schema_identifier)
 
     def entity(class_name, name, identity):
         obj = root.create_entity(model, ifc_class=class_name, name=name)
@@ -68,11 +115,9 @@ def _write_snapshot(ids, phase_name, placement, wall, opening, window, window_id
 
     def status(product, pset_name, value):
         properties = pset.add_pset(model, product=product, name=pset_name)
-        enumeration = model.create_entity(
-            "IfcPropertyEnumeratedValue", Name="Status",
-            EnumerationValues=[model.create_entity("IfcLabel", value)],
-        )
-        properties.HasProperties = [enumeration]
+        pset.edit_pset(model, pset=properties, pset_template=templates.get_by_name(pset_name),
+                       properties={"Status": [value]})
+        properties.HasProperties[0].EnumerationReference.Name = "PEnum_ElementStatus"
 
     project_obj = entity("IfcProject", "Opening renovation", ids.ProjectId)
     project_obj.Phase = phase_name
@@ -94,9 +139,9 @@ def _write_snapshot(ids, phase_name, placement, wall, opening, window, window_id
     status(wall_obj, "Pset_WallCommon", "EXISTING")
 
     if opening:
-        opening_obj = entity("IfcOpeningElement", opening.Label, ids.OpeningId)
+        opening_obj = entity("IfcOpeningElement", opening_label or opening.Label, ids.OpeningId)
         opening_obj.PredefinedType = "OPENING"
-        cut = opening.Proxy.getSubVolume(opening, host=wall)
+        cut = opening_cut if opening_cut is not None else opening.Proxy.getSubVolume(opening, host=wall)
         extrusion(opening_obj, _placed(cut, inverse).BoundBox, placement)
         feature.add_feature(model, feature=opening_obj, element=wall_obj)
         status(opening_obj, "Pset_OpeningElementCommon", opening_status)

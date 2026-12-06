@@ -15,6 +15,53 @@ def _original(obj):
     return getattr(obj, "LifecycleSource", None) or obj
 
 
+def window_versions(window):
+    """Return the original first, followed by its editable phase versions."""
+    if not can_version_window(window):
+        return []
+    original = _original(window)
+    return [original, *(obj for obj in original.InList
+                        if getattr(obj, "LifecycleSource", None) == original
+                        and can_version_window(obj) and is_phase(obj.LifecyclePhase))]
+
+
+def window_for_phase(versions, phase):
+    """Resolve the most recent window state in the requested phase."""
+    if not versions:
+        return None
+    if phase is not None and (not is_phase(phase) or phase.Document != versions[0].Document):
+        raise ValueError("Select a phase from the window's document.")
+    order = phase.LifecycleOrder if phase else 0
+    available = [window for window in versions if _phase_order(window) <= order]
+    return max(available, key=_phase_order, default=None)
+
+
+def _phase_order(window):
+    phase = getattr(window, "LifecyclePhase", None)
+    return phase.LifecycleOrder if is_phase(phase) else 0
+
+
+def window_version_sources(doc):
+    """Find the native original windows with versions in this document."""
+    return {_original(window) for window in doc.Objects if getattr(window, "LifecycleSource", None)
+            and can_version_window(window) and is_phase(window.LifecyclePhase)}
+
+
+def show_window_phase(doc, phase):
+    """Display one state of each versioned window and its corresponding host."""
+    for original in window_version_sources(doc):
+        versions = window_versions(original)
+        active = window_for_phase(versions, phase)
+        for version in versions:
+            if version != active:
+                version.Hosts[0].Visibility = False
+                version.Visibility = False
+        if active is not None:
+            active.Hosts[0].Visibility = True
+            active.Visibility = True
+            active.Base.Visibility = False
+
+
 def create_window_version(selected, phase):
     """Create or find the editable window representing this element in the phase."""
     doc = selected.Document
@@ -23,10 +70,8 @@ def create_window_version(selected, phase):
     if not can_version_window(selected):
         raise ValueError("Select a native BIM window hosted by one wall.")
     original = _original(selected)
-    for candidate in original.InList:
-        if (getattr(candidate, "LifecycleSource", None) == original
-                and getattr(candidate, "LifecyclePhase", None) == phase
-                and can_version_window(candidate)):
+    for candidate in window_versions(selected)[1:]:
+        if candidate.LifecyclePhase == phase:
             return candidate
 
     preceding = getattr(selected, "LifecyclePhase", None)
@@ -46,12 +91,13 @@ def create_window_version(selected, phase):
         wall.Label = f"{_original(source.wall).Label} · phase version"
         wall.IfcType = source.wall.IfcType
         window = _copy_window(source, wall)
-        _set_membership(doc, [wall, window], phase)
         for version, parent in ((wall, source.wall), (window, selected)):
             version.addProperty("App::PropertyLink", "LifecycleSource", "Lifecycle",
                                 "Original BIM element represented by this phase version")
             version.LifecycleSource = _original(parent)
             version.setEditorMode("LifecycleSource", 1)
+        _set_membership(doc, [window, wall], phase)
+        for version in (wall, window):
             version.setEditorMode("LifecyclePhase", 1)
         doc.recompute()
         volumes = compare_walls(source.wall, wall)

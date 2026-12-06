@@ -191,6 +191,89 @@ class CreateWindowVersion:
             Gui.Selection.addSelection(version)
 
 
+def _window_phase_options(doc):
+    from .lifecycle import phases
+
+    return {"Original": None, **_phase_options(phases(doc))}
+
+
+class SetActivePhase:
+    def GetResources(self):
+        return {
+            "MenuText": "Set Active Phase…",
+            "ToolTip": "Show the host and window for the selected lifecycle phase.",
+        }
+
+    def IsActive(self):
+        from .window_version import window_version_sources
+
+        doc = App.ActiveDocument
+        return doc is not None and not Gui.Control.activeDialog() and bool(window_version_sources(doc))
+
+    def Activated(self):
+        from PySide import QtWidgets
+
+        from .window_version import show_window_phase
+
+        if not self.IsActive():
+            return
+        doc = App.ActiveDocument
+        parent = Gui.getMainWindow()
+        options = _window_phase_options(doc)
+        label, accepted = QtWidgets.QInputDialog.getItem(
+            parent, "Set Active Phase", "Phase", list(options), 0, False
+        )
+        if accepted:
+            show_window_phase(doc, options[label])
+            Gui.Selection.clearSelection()
+
+
+class ExportWindowPhase:
+    def GetResources(self):
+        return {
+            "MenuText": "Export Window Phase to IFC…",
+            "ToolTip": "Export the selected lifecycle window, opening and host as an IFC4.3 snapshot.",
+        }
+
+    def IsActive(self):
+        from .window_version import window_versions
+
+        return len(window_versions(_selected_object())) > 1
+
+    def Activated(self):
+        import Part
+        from PySide import QtWidgets
+
+        from .exchange import export_window_phase
+        from .window_version import window_for_phase, window_versions
+
+        selected = _selected_object()
+        versions = window_versions(selected)
+        if len(versions) < 2:
+            return
+        options = {label: phase for label, phase in _window_phase_options(selected.Document).items()
+                   if window_for_phase(versions, phase) is not None}
+        title = "Export Window Phase to IFC"
+        parent = Gui.getMainWindow()
+        current = getattr(selected, "LifecyclePhase", None)
+        index = next((index for index, phase in enumerate(options.values()) if phase == current), 0)
+        label, accepted = QtWidgets.QInputDialog.getItem(
+            parent, title, "Phase", list(options), index, False
+        )
+        if not accepted:
+            return
+        phase = options[label]
+        filename = (phase.Label if phase else "Original").replace("/", "_") + ".ifc"
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(parent, title, filename, "IFC (*.ifc)")
+        if path:
+            if not path.lower().endswith(".ifc"):
+                path += ".ifc"
+            try:
+                export_window_phase(selected, phase, path)
+            except (ImportError, ValueError, RuntimeError, OSError, Part.OCCError) as error:
+                QtWidgets.QMessageBox.warning(parent, title, str(error))
+
+
 class CompareWallPhases:
     def GetResources(self):
         return {

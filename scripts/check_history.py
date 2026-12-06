@@ -8,7 +8,7 @@ import FreeCAD as App
 from PySide import QtCore
 
 from check_opening import check_close, inspect_ifc, native_import_check
-from freecad.renovation_lab.exchange import export_history_phase
+from freecad.renovation_lab.exchange import export_history_phase, export_window_phase
 from freecad.renovation_lab.geometry import compare_walls, model_shape
 from freecad.renovation_lab.history import (
     PHASE_LABELS, append_phase, can_append, create, phase_for_target, show_phase,
@@ -17,7 +17,7 @@ from freecad.renovation_lab.lifecycle import (
     assign_phase, create_phase, edit_phase, install_membership_observer, is_phase, phase_members,
 )
 from freecad.renovation_lab.opening import Dimensions
-from freecad.renovation_lab.window_version import create_window_version
+from freecad.renovation_lab.window_version import create_window_version, show_window_phase
 
 VOLUMES = (3.402, 3.078, 2.862)
 DEMOLITION = (0, 0.324, 0.216)
@@ -151,13 +151,13 @@ def check_project_lifecycle():
         doc.recompute()
         doc.commitTransaction()
         assert window.LifecyclePhase == later
-        assert first.Group[0].PhaseMembers == [] and later.Group[0].PhaseMembers == [window]
+        assert not first.Group and later.Group[0].PhaseMembers == [window]
         assert window.Hosts == [wall]
         check_close(model_shape(wall).Volume, volume)
         doc.undo()
         doc.recompute()
         assert window.LifecyclePhase == first
-        assert first.Group[0].PhaseMembers == [window] and later.Group[0].PhaseMembers == []
+        assert first.Group[0].PhaseMembers == [window] and not phase_members(later)
         doc.undo()
         doc.recompute()
         assert "LifecyclePhase" not in window.PropertiesList
@@ -191,12 +191,11 @@ def check_project_lifecycle():
             assert doc.Window.LifecyclePhase == later and later.Group[0].PhaseMembers == [doc.Window]
             assert later.Label == "Kitchen renovation" and later.EffectiveDate == "2027"
             assign_phase(doc, [doc.Window], None)
-            assert doc.Window.LifecyclePhase is None and not later.Group[0].PhaseMembers
+            assert doc.Window.LifecyclePhase is None and not later.Group
 
-            # A saved phase from the earlier prototype has no Members node.
-            doc.removeObject(first.Group[0].Name)
+            # Reassignment rebuilds the member view in an older phase without one.
             doc.Window.LifecyclePhase = first
-            create_phase(doc, "Later work")
+            doc.removeObject(first.Group[0].Name)
             assert doc.Window.LifecyclePhase == first and not first.Group
             assign_phase(doc, [doc.Window], first)
             assert first.Group[0].PhaseMembers == [doc.Window]
@@ -220,12 +219,13 @@ def check_window_version():
         assert not getattr(original, "LifecyclePhase", None)
         assert version.LifecycleSource == original and wall.LifecycleSource == original_wall
         assert set(phase_members(phase)) == {wall, version}
+        assert phase.Group == [wall]
         assert create_window_version(original, phase) == version
         check_close(compare_walls(original_wall, wall).demolition_m3, 0)
         version_name, wall_name = version.Name, wall.Name
         doc.undo()
         doc.recompute()
-        assert not phase_members(phase) and not phase.Group[0].PhaseMembers
+        assert not phase_members(phase) and not phase.Group
         assert not doc.getObject(version_name) and not doc.getObject(wall_name)
         assert original.Hosts == [original_wall]
         doc.redo()
@@ -250,19 +250,69 @@ def check_window_version():
         doc.recompute()
         check_close(compare_walls(original_wall, wall).demolition_m3, removal_m3)
 
+        doc.openTransaction("Reduce window version height")
+        version.Height = 800
+        doc.recompute()
+        doc.commitTransaction()
+        check_close(version.Base.getDatum("Height").Value, 800)
+        thickness = original_wall.Width.Value
+        demolition_m3 = (1500 - width) * 800 * thickness / 1e9
+        infill_m3 = width * (original.Height.Value - 800) * thickness / 1e9
+        resized = compare_walls(original_wall, wall)
+        check_close(resized.demolition_m3, demolition_m3)
+        check_close(resized.infill_m3, infill_m3)
+
         with TemporaryDirectory() as directory:
             saved = Path(directory) / "WindowVersion.FCStd"
             doc.saveAs(str(saved))
             App.closeDocument(doc.Name)
             doc = App.openDocument(str(saved))
             version = doc.getObject(version_name)
-            assert version.Width.Value == 1500 and doc.Window.Width.Value == width
+            assert (version.Width.Value, version.Height.Value) == (1500, 800)
+            assert doc.Window.Width.Value == width
             assert version.LifecycleSource == doc.Window
             assert version.LifecyclePhase == doc.getObject(phase_name)
             assert version.LifecyclePhase.Label == phase_label
-            check_close(compare_walls(doc.Wall, version.Hosts[0]).demolition_m3, removal_m3)
+            assert version.LifecyclePhase.Group == version.Hosts
+            resized = compare_walls(doc.Wall, version.Hosts[0])
+            check_close(resized.demolition_m3, demolition_m3)
+            check_close(resized.infill_m3, infill_m3)
+            check_window_phase_exchange(doc, version, Path(directory))
     finally:
         App.closeDocument(doc.Name)
+
+
+def check_window_phase_exchange(doc, version, directory):
+    original = doc.Window
+    original_wall, = original.Hosts
+    wall, = version.Hosts
+    phase = version.LifecyclePhase
+    pairs = [original, original_wall, version, wall]
+    show_window_phase(doc, None)
+    assert [obj.Visibility for obj in pairs] == [True, True, False, False]
+    show_window_phase(doc, phase)
+    assert [obj.Visibility for obj in pairs] == [False, False, True, True]
+
+    snapshots = []
+    for label, selection, target, state, window_status in (
+            ("Original", version, None, original, "EXISTING"),
+            (phase.Label, original, phase, version, "NEW")):
+        path = directory / f"{label}.ifc"
+        export_window_phase(selection, target, path)
+        volume = model_shape(state.Hosts[0]).Volume / 1e9
+        model, wall, opening = inspect_ifc(path, volume, window_status)
+        assert model.by_type("IfcProject")[0].Phase == label
+        window, = model.by_type("IfcWindow")
+        check_close(window.OverallWidth, state.Width.Value / 1000)
+        check_close(window.OverallHeight, state.Height.Value / 1000)
+        for element in (wall, opening, window):
+            value, = element.IsDefinedBy[0].RelatingPropertyDefinition.HasProperties
+            assert value.EnumerationReference.Name == "PEnum_ElementStatus"
+        snapshots.append((wall.GlobalId, opening.GlobalId, window.GlobalId))
+
+    before, after = snapshots
+    assert before[:2] == after[:2] and before[2] != after[2]
+    assert [obj.Visibility for obj in pairs] == [False, False, True, True]
 
 
 def main():

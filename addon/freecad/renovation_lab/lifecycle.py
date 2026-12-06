@@ -3,6 +3,10 @@
 import FreeCAD as App
 
 
+PHASE_LINK_DESCRIPTION = "Select a phase, or clear the link for an original object."
+_refreshing_documents = set()
+
+
 def _timeline(doc):
     return next((obj for obj in doc.Objects if "LifecycleTimeline" in obj.PropertiesList), None)
 
@@ -23,7 +27,7 @@ def is_bim_element(obj):
 
 
 def phase_members(phase):
-    return [obj for obj in phase.InList if getattr(obj, "LifecyclePhase", None) == phase]
+    return [obj for obj in phase.Document.Objects if getattr(obj, "LifecyclePhase", None) == phase]
 
 
 def _member_node(phase):
@@ -38,7 +42,13 @@ class PhaseMembersView:
         return self.Object.PhaseMembers
 
     def canRemoveChildrenFromRoot(self):
-        return False
+        return True
+
+    def finishRestoring(self):
+        from PySide import QtCore
+
+        name = self.Object.Document.Name
+        QtCore.QTimer.singleShot(0, lambda: _refresh_open_document(name))
 
     def dumps(self):
         return None
@@ -56,15 +66,76 @@ def _add_member_node(phase):
     if App.GuiUp:
         node.ViewObject.Proxy = PhaseMembersView()
     phase.addObject(node)
+    return node
+
+
+def _refresh_open_document(name):
+    doc = App.listDocuments().get(name)
+    if doc is not None:
+        _refresh_members(doc)
+
+
+def _switch_to_hidden_phase_link(obj, phase):
+    """Maintain the phase link independently of the recompute graph."""
+    if obj.getTypeIdOfProperty("LifecyclePhase") != "App::PropertyLinkHidden":
+        obj.removeProperty("LifecyclePhase")
+        obj.addProperty("App::PropertyLinkHidden", "LifecyclePhase", "Lifecycle", PHASE_LINK_DESCRIPTION)
+        obj.LifecyclePhase = phase
+        obj.setEditorMode("LifecyclePhase", 1)
+
+
+def _can_group_host(host, phase):
+    # Preserve other group ownership and avoid a cycle through another dependency.
+    return not any(parent != phase and parent.hasExtension("App::GroupExtension") and host in parent.Group
+                   for parent in host.InList) and not any(
+        dependency != phase and phase in dependency.OutListRecursive for dependency in host.OutList
+    )
+
+
+def _refresh_phase_members(phase, members):
+    member_set = set(members)
+    windows = {obj: obj.Hosts[0] for obj in members if getattr(obj, "LifecycleSource", None)
+               and getattr(obj, "IfcType", None) == "Window" and len(getattr(obj, "Hosts", [])) == 1}
+    hosts = [host for host in dict.fromkeys(windows.values()) if host in member_set
+             and getattr(host, "LifecycleSource", None) and _can_group_host(host, phase)]
+    for host in hosts:
+        _switch_to_hidden_phase_link(host, phase)
+    group = [*phase.Group, *(host for host in hosts if host not in phase.Group)]
+    if phase.Group != group:
+        phase.Group = group
+
+    hosted = {window for window, host in windows.items() if host in phase.Group}
+    for window in hosted:
+        _switch_to_hidden_phase_link(window, phase)
+    indirect = [obj for obj in members if obj not in phase.Group and obj not in hosted]
+    node = _member_node(phase)
+    if node is None and indirect:
+        node = _add_member_node(phase)
+    if node is not None:
+        if not indirect and all(parent == phase for parent in node.InList):
+            phase.Document.removeObject(node.Name)
+            return
+        if node.PhaseMembers != indirect:
+            node.PhaseMembers = indirect
+        if App.GuiUp and node.ViewObject.ShowInTree != bool(indirect):
+            node.ViewObject.ShowInTree = bool(indirect)
 
 
 def _refresh_members(doc):
-    for phase in phases(doc):
-        node = _member_node(phase)
-        if node is not None:
-            members = phase_members(phase)
-            if node.PhaseMembers != members:
-                node.PhaseMembers = members
+    if doc.Restoring or doc.Transacting or doc.Name in _refreshing_documents:
+        return
+    _refreshing_documents.add(doc.Name)
+    try:
+        by_phase = {phase: [] for phase in phases(doc)}
+        if by_phase:
+            for obj in doc.Objects:
+                phase = getattr(obj, "LifecyclePhase", None)
+                if phase in by_phase:
+                    by_phase[phase].append(obj)
+        for phase, members in by_phase.items():
+            _refresh_phase_members(phase, members)
+    finally:
+        _refreshing_documents.remove(doc.Name)
 
 
 class MembershipObserver:
@@ -128,7 +199,6 @@ def create_phase(doc, name, effective_date="", description=""):
             phase.addProperty("App::PropertyString", "Description", "Lifecycle")
         _set_details(phase, name, effective_date, description)
         timeline.addObject(phase)
-        _add_member_node(phase)
         doc.commitTransaction()
     except Exception:
         doc.abortTransaction()
@@ -154,19 +224,19 @@ def assign_phase(doc, objects, phase):
 
 
 def _set_membership(doc, objects, phase):
-    if phase is not None:
-        # Earlier project files have phase groups without a member view.
-        for existing in phases(doc):
-            if _member_node(existing) is None:
-                _add_member_node(existing)
-    for obj in objects:
-        if "LifecyclePhase" not in obj.PropertiesList:
-            if phase is None:
-                continue
-            obj.addProperty("App::PropertyLink", "LifecyclePhase", "Lifecycle",
-                            "Select a phase, or clear the link for an original object.")
-        if obj.LifecyclePhase != phase:
-            obj.LifecyclePhase = phase
+    _refreshing_documents.add(doc.Name)
+    try:
+        for obj in objects:
+            if "LifecyclePhase" not in obj.PropertiesList:
+                if phase is None:
+                    continue
+                link_type = ("App::PropertyLinkHidden" if getattr(obj, "LifecycleSource", None)
+                             else "App::PropertyLink")
+                obj.addProperty(link_type, "LifecyclePhase", "Lifecycle", PHASE_LINK_DESCRIPTION)
+            if obj.LifecyclePhase != phase:
+                obj.LifecyclePhase = phase
+    finally:
+        _refreshing_documents.remove(doc.Name)
     _refresh_members(doc)
 
 

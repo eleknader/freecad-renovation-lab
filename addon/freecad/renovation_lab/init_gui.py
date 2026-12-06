@@ -10,12 +10,11 @@ DEVELOPMENT = os.environ.get("RENOVATION_DEV") == "1"
 RELOAD_COMMAND = "RenovationLab_ReloadCode"
 LIFECYCLE_COMMANDS = (
     "RenovationLab_CreatePhase", "RenovationLab_PhaseProperties", "RenovationLab_AssignObjectsToPhase",
-    "RenovationLab_CreateWindowVersion",
+    "RenovationLab_CreateWindowVersion", "RenovationLab_SetActivePhase",
+    "RenovationLab_ExportPhase",
 )
 PLANNED_COMMANDS = (
-    ("RenovationLab_SetActivePhase", "Set Active Phase…"),
     ("RenovationLab_ShowPhaseChanges", "Show Phase Changes"),
-    ("RenovationLab_ExportPhase", "Export Phase to IFC…"),
 )
 
 
@@ -89,6 +88,8 @@ Gui.addCommand("RenovationLab_CreatePhase", CommandBinding("CreatePhase"))
 Gui.addCommand("RenovationLab_PhaseProperties", CommandBinding("PhaseProperties"))
 Gui.addCommand("RenovationLab_AssignObjectsToPhase", CommandBinding("AssignObjectsToPhase"))
 Gui.addCommand("RenovationLab_CreateWindowVersion", CommandBinding("CreateWindowVersion"))
+Gui.addCommand("RenovationLab_SetActivePhase", CommandBinding("SetActivePhase"))
+Gui.addCommand("RenovationLab_ExportPhase", CommandBinding("ExportWindowPhase"))
 for command, label in PLANNED_COMMANDS:
     Gui.addCommand(command, PlannedCommand(label))
 Gui.addCommand("RenovationLab_Lifecycle", LifecycleMenu())
