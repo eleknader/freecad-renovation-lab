@@ -13,6 +13,7 @@ __pycache__/
 !/examples/Window Opening Renovation - BIM.FCStd
 *.[Ii][Ff][Cc]
 *.[Ii][Ff][Cc][Zz][Ii][Pp]
+/docs/images/
 /docs/research/
 /docs/renovation-addon.md
 /local/

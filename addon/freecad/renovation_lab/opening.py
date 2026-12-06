@@ -156,6 +156,21 @@ def _wall_frame(wall):
     return App.Placement(start, rotation)
 
 
+def make_rectangular_wall(source):
+    """Create a native wall from the evaluated outer bounds of a supported source."""
+    import Arch
+
+    bounds = source.bounds
+    origin = App.Vector(bounds.Center.x, bounds.Center.y, bounds.ZMin)
+    wall = Arch.makeWall(length=bounds.XLength, width=bounds.YLength,
+                         height=bounds.ZLength, align="Center", name="Wall")
+    wall.Offset = 0
+    wall.Placement = App.Placement(source.frame.multVec(origin), source.frame.Rotation)
+    if source.wall.Document == wall.Document:
+        wall.Material = source.wall.Material
+    return wall
+
+
 def _placed(shape, placement):
     result = shape.copy()
     result.Placement = placement.multiply(result.Placement)

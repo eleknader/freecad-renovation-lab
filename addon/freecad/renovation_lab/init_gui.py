@@ -4,8 +4,19 @@ import os
 
 import FreeCADGui as Gui
 
+from .lifecycle import install_membership_observer
+
 DEVELOPMENT = os.environ.get("RENOVATION_DEV") == "1"
 RELOAD_COMMAND = "RenovationLab_ReloadCode"
+LIFECYCLE_COMMANDS = (
+    "RenovationLab_CreatePhase", "RenovationLab_PhaseProperties", "RenovationLab_AssignObjectsToPhase",
+    "RenovationLab_CreateWindowVersion",
+)
+PLANNED_COMMANDS = (
+    ("RenovationLab_SetActivePhase", "Set Active Phase…"),
+    ("RenovationLab_ShowPhaseChanges", "Show Phase Changes"),
+    ("RenovationLab_ExportPhase", "Export Phase to IFC…"),
+)
 
 
 class CommandBinding:
@@ -41,28 +52,48 @@ class BIMRenovationTools:
 
     def modifyMenuBar(self):
         if self._in_bim():
-            items = [
-                {"insert": "RenovationLab_ModifyOpening", "menuItem": "Arch_Window", "after": ""},
-                {"insert": "RenovationLab_CompareWallPhases",
-                 "menuItem": "RenovationLab_ModifyOpening", "after": ""},
-                {"insert": "RenovationLab_ExportOpeningPhase",
-                 "menuItem": "RenovationLab_CompareWallPhases", "after": ""},
-                {"insert": "RenovationLab_CreateOpeningHistory",
-                 "menuItem": "RenovationLab_ExportOpeningPhase", "after": ""},
-                {"insert": "RenovationLab_ShowOpeningHistoryPhase",
-                 "menuItem": "RenovationLab_CreateOpeningHistory", "after": ""},
-            ]
+            items = [{"insert": "RenovationLab_Lifecycle", "menuItem": "BIM_ProjectManager",
+                      "after": ""}]
             if DEVELOPMENT:
-                items.append({"append": RELOAD_COMMAND, "menuItem": "Arch_Window"})
+                items.append({"append": RELOAD_COMMAND, "menuItem": "BIM_ProjectManager"})
             return items
         return []
 
-    def modifyToolBars(self):
-        if self._in_bim():
-            return [{"insert": "RenovationLab_ModifyOpening", "toolItem": "Arch_Window"}]
-        return []
+
+class LifecycleMenu:
+    def GetCommands(self):
+        return (*LIFECYCLE_COMMANDS, *(command for command, _ in PLANNED_COMMANDS))
+
+    def GetResources(self):
+        return {"MenuText": "Lifecycle", "ToolTip": "Manage the project's building lifecycle phases."}
+
+    def IsActive(self):
+        return True
 
 
+class PlannedCommand:
+    def __init__(self, label):
+        self.label = label
+
+    def GetResources(self):
+        return {"MenuText": self.label, "ToolTip": "Planned lifecycle command."}
+
+    def IsActive(self):
+        return False
+
+    def Activated(self):
+        pass
+
+
+Gui.addCommand("RenovationLab_CreatePhase", CommandBinding("CreatePhase"))
+Gui.addCommand("RenovationLab_PhaseProperties", CommandBinding("PhaseProperties"))
+Gui.addCommand("RenovationLab_AssignObjectsToPhase", CommandBinding("AssignObjectsToPhase"))
+Gui.addCommand("RenovationLab_CreateWindowVersion", CommandBinding("CreateWindowVersion"))
+for command, label in PLANNED_COMMANDS:
+    Gui.addCommand(command, PlannedCommand(label))
+Gui.addCommand("RenovationLab_Lifecycle", LifecycleMenu())
+
+# Retain existing command IDs for automation and older project macros.
 Gui.addCommand("RenovationLab_ModifyOpening", CommandBinding("ModifyOpening"))
 Gui.addCommand("RenovationLab_CompareWallPhases", CommandBinding("CompareWallPhases"))
 Gui.addCommand("RenovationLab_ExportOpeningPhase", CommandBinding("ExportOpeningPhase"))
@@ -73,3 +104,4 @@ if DEVELOPMENT:
 
     Gui.addCommand(RELOAD_COMMAND, ReloadCode())
 Gui.addWorkbenchManipulator(BIMRenovationTools())
+install_membership_observer()

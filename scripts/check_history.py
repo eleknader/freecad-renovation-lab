@@ -9,11 +9,15 @@ from PySide import QtCore
 
 from check_opening import check_close, inspect_ifc, native_import_check
 from freecad.renovation_lab.exchange import export_history_phase
-from freecad.renovation_lab.geometry import model_shape
+from freecad.renovation_lab.geometry import compare_walls, model_shape
 from freecad.renovation_lab.history import (
     PHASE_LABELS, append_phase, can_append, create, phase_for_target, show_phase,
 )
+from freecad.renovation_lab.lifecycle import (
+    assign_phase, create_phase, edit_phase, install_membership_observer, is_phase, phase_members,
+)
 from freecad.renovation_lab.opening import Dimensions
+from freecad.renovation_lab.window_version import create_window_version
 
 VOLUMES = (3.402, 3.078, 2.862)
 DEMOLITION = (0, 0.324, 0.216)
@@ -119,6 +123,148 @@ def check_named_phase(doc, directory):
     assert wall.GlobalId == previous_wall.GlobalId and opening.GlobalId == previous_opening.GlobalId
 
 
+def check_project_lifecycle():
+    install_membership_observer()
+    doc = App.openDocument(os.environ["RENOVATION_REFERENCE_MODEL"])
+    doc.UndoMode = 1
+    try:
+        wall, window = doc.Wall, doc.Window
+        volume = model_shape(wall).Volume
+        original_properties = wall.PropertiesList, window.PropertiesList
+        first = create_phase(doc, "Window expansion")
+        later = create_phase(doc, "Window renovation")
+        assert is_phase(first) and is_phase(later)
+        assert doc.LifecyclePhases.Group == [first, later]
+        assert [first.LifecycleOrder, later.LifecycleOrder] == [1, 2]
+        assert (wall.PropertiesList, window.PropertiesList) == original_properties
+        assert not phase_members(first) and not phase_members(later)
+
+        edit_phase(later, "Kitchen renovation", "2027", "Window work")
+        assert (later.Label, later.EffectiveDate, later.Description) == (
+            "Kitchen renovation", "2027", "Window work",
+        )
+        assign_phase(doc, [window], first)
+        assert first.Group[0].PhaseMembers == [window]
+        assert "LifecyclePhase" not in wall.PropertiesList
+        doc.openTransaction("Reassign window phase")
+        window.LifecyclePhase = later
+        doc.recompute()
+        doc.commitTransaction()
+        assert window.LifecyclePhase == later
+        assert first.Group[0].PhaseMembers == [] and later.Group[0].PhaseMembers == [window]
+        assert window.Hosts == [wall]
+        check_close(model_shape(wall).Volume, volume)
+        doc.undo()
+        doc.recompute()
+        assert window.LifecyclePhase == first
+        assert first.Group[0].PhaseMembers == [window] and later.Group[0].PhaseMembers == []
+        doc.undo()
+        doc.recompute()
+        assert "LifecyclePhase" not in window.PropertiesList
+        doc.undo()
+        doc.recompute()
+        assert later.Label == "Window renovation"
+        doc.redo()
+        doc.redo()
+        doc.redo()
+        doc.recompute()
+        assert window.LifecyclePhase == later and later.Label == "Kitchen renovation"
+
+        for _ in range(5):
+            doc.undo()
+        doc.recompute()
+        assert doc.getObject("LifecyclePhases") is None
+        assert "LifecyclePhase" not in window.PropertiesList
+        for _ in range(5):
+            doc.redo()
+        doc.recompute()
+        first, later = doc.LifecyclePhases.Group
+        assert window.LifecyclePhase == later and "LifecyclePhase" not in wall.PropertiesList
+
+        with TemporaryDirectory() as directory:
+            saved = Path(directory) / "Lifecycle.FCStd"
+            doc.saveAs(str(saved))
+            App.closeDocument(doc.Name)
+            doc = App.openDocument(str(saved))
+            first, later = doc.LifecyclePhases.Group
+            assert "LifecyclePhase" not in doc.Wall.PropertiesList
+            assert doc.Window.LifecyclePhase == later and later.Group[0].PhaseMembers == [doc.Window]
+            assert later.Label == "Kitchen renovation" and later.EffectiveDate == "2027"
+            assign_phase(doc, [doc.Window], None)
+            assert doc.Window.LifecyclePhase is None and not later.Group[0].PhaseMembers
+
+            # A saved phase from the earlier prototype has no Members node.
+            doc.removeObject(first.Group[0].Name)
+            doc.Window.LifecyclePhase = first
+            create_phase(doc, "Later work")
+            assert doc.Window.LifecyclePhase == first and not first.Group
+            assign_phase(doc, [doc.Window], first)
+            assert first.Group[0].PhaseMembers == [doc.Window]
+    finally:
+        App.closeDocument(doc.Name)
+
+
+def check_window_version():
+    path = os.environ.get("RENOVATION_LIFECYCLE_MODEL", os.environ["RENOVATION_REFERENCE_MODEL"])
+    doc = App.openDocument(path)
+    doc.UndoMode = 1
+    try:
+        original, original_wall = doc.Window, doc.Wall
+        width = original.Width.Value
+        phase = create_phase(doc, "Window expansion")
+        phase_name, phase_label = phase.Name, phase.Label
+        version = create_window_version(original, phase)
+        wall, = version.Hosts
+        assert version.Base != original.Base
+        assert original.Hosts == [original_wall]
+        assert not getattr(original, "LifecyclePhase", None)
+        assert version.LifecycleSource == original and wall.LifecycleSource == original_wall
+        assert set(phase_members(phase)) == {wall, version}
+        assert create_window_version(original, phase) == version
+        check_close(compare_walls(original_wall, wall).demolition_m3, 0)
+        version_name, wall_name = version.Name, wall.Name
+        doc.undo()
+        doc.recompute()
+        assert not phase_members(phase) and not phase.Group[0].PhaseMembers
+        assert not doc.getObject(version_name) and not doc.getObject(wall_name)
+        assert original.Hosts == [original_wall]
+        doc.redo()
+        doc.recompute()
+        version, wall = doc.getObject(version_name), doc.getObject(wall_name)
+        assert version.Hosts == [wall] and set(phase_members(phase)) == {wall, version}
+
+        removal_m3 = (1500 - width) * original.Height.Value * original_wall.Width.Value / 1e9
+        doc.openTransaction("Edit window version width")
+        version.Width = 1500
+        doc.recompute()
+        doc.commitTransaction()
+        assert original.Width.Value == width and version.Width.Value == 1500
+        assert version.Base.getDatum("Width").Value == 1500
+        check_close(compare_walls(original_wall, wall).demolition_m3, removal_m3)
+        check_close(compare_walls(original_wall, wall).infill_m3, 0)
+        doc.undo()
+        doc.recompute()
+        assert version.Width.Value == width
+        check_close(compare_walls(original_wall, wall).demolition_m3, 0)
+        doc.redo()
+        doc.recompute()
+        check_close(compare_walls(original_wall, wall).demolition_m3, removal_m3)
+
+        with TemporaryDirectory() as directory:
+            saved = Path(directory) / "WindowVersion.FCStd"
+            doc.saveAs(str(saved))
+            App.closeDocument(doc.Name)
+            doc = App.openDocument(str(saved))
+            version = doc.getObject(version_name)
+            assert version.Width.Value == 1500 and doc.Window.Width.Value == width
+            assert version.LifecycleSource == doc.Window
+            assert version.LifecyclePhase == doc.getObject(phase_name)
+            assert version.LifecyclePhase.Label == phase_label
+            check_close(compare_walls(doc.Wall, version.Hosts[0]).demolition_m3, removal_m3)
+    finally:
+        App.closeDocument(doc.Name)
+
+
 def main():
     qt_application = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     reference = App.openDocument(os.environ["RENOVATION_REFERENCE_MODEL"])
@@ -185,6 +331,8 @@ def main():
             App.closeDocument(doc.Name)
     finally:
         App.closeDocument(reference.Name)
+    check_project_lifecycle()
+    check_window_version()
     qt_application.processEvents()
     print("OPENING_HISTORY_CHECK_OK")
 

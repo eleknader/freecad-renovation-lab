@@ -8,7 +8,7 @@ import FreeCAD as App
 from .geometry import compare_shapes, model_shape
 from .opening import (
     Dimensions, TOLERANCE, _placed, _preset, _property, _sketch_placement, _source_geometry,
-    _stable_id, _store_dimensions, evaluate, resolve,
+    _stable_id, _store_dimensions, evaluate, make_rectangular_wall, resolve,
 )
 
 PHASE_LABELS = ("Original wall", "Window installed", "Window enlarged")
@@ -127,19 +127,10 @@ def append_phase(previous, label, dimensions):
 
 
 def _add_phase(history, source, previous, name, cut):
-    import Arch
-
     doc = history.Document
     phase = doc.addObject("App::DocumentObjectGroup", "OpeningHistoryPhase")
     phase.Label = name
-    bounds = source.bounds
-    origin = App.Vector(bounds.Center.x, bounds.Center.y, bounds.ZMin)
-    wall = Arch.makeWall(length=bounds.XLength, width=bounds.YLength,
-                         height=bounds.ZLength, align="Center", name="Wall")
-    wall.Offset = 0
-    wall.Placement = App.Placement(source.frame.multVec(origin), source.frame.Rotation)
-    if source.wall.Document == doc:
-        wall.Material = source.wall.Material
+    wall = make_rectangular_wall(source)
     opening, window = _add_opening(doc, source, wall, cut) if cut else (None, None)
     doc.recompute()
 

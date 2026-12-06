@@ -19,6 +19,178 @@ def _selected_object():
     return selection[0] if selection else None
 
 
+def _edit_phase_details(phase=None):
+    from PySide import QtWidgets
+
+    from .lifecycle import create_phase, edit_phase
+
+    doc = App.ActiveDocument
+    title = "Phase Properties" if phase else "Create Phase"
+    dialog = QtWidgets.QDialog(Gui.getMainWindow())
+    dialog.setObjectName("RenovationLifecyclePhaseDialog")
+    dialog.setWindowTitle(title)
+    form = QtWidgets.QFormLayout(dialog)
+    name = QtWidgets.QLineEdit(phase.Label if phase else "")
+    name.setObjectName("LifecyclePhaseName")
+    date = QtWidgets.QLineEdit(phase.EffectiveDate if phase else "")
+    date.setObjectName("LifecycleEffectiveDate")
+    note = QtWidgets.QPlainTextEdit(phase.Description if phase else "")
+    note.setObjectName("LifecycleDescription")
+    form.addRow("Name", name)
+    form.addRow("Date or year", date)
+    form.addRow("Description", note)
+    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok |
+                                         QtWidgets.QDialogButtonBox.Cancel)
+    accept = buttons.button(QtWidgets.QDialogButtonBox.Ok)
+    accept.setEnabled(bool(name.text().strip()))
+    name.textChanged.connect(lambda value: accept.setEnabled(bool(value.strip())))
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addRow(buttons)
+    name.setFocus()
+    result = dialog.exec()
+    values = name.text(), date.text(), note.toPlainText()
+    dialog.deleteLater()
+    if result != QtWidgets.QDialog.Accepted:
+        return
+
+    try:
+        if phase:
+            edit_phase(phase, *values)
+        else:
+            created = create_phase(doc, *values)
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(created)
+    except (ValueError, RuntimeError) as error:
+        QtWidgets.QMessageBox.warning(Gui.getMainWindow(), title, str(error))
+
+
+class CreatePhase:
+    def GetResources(self):
+        return {"MenuText": "Create Phase…", "ToolTip": "Add a phase to the project's lifecycle."}
+
+    def IsActive(self):
+        return App.ActiveDocument is not None and not Gui.Control.activeDialog()
+
+    def Activated(self):
+        if self.IsActive():
+            _edit_phase_details()
+
+
+class PhaseProperties:
+    def GetResources(self):
+        return {"MenuText": "Phase Properties…", "ToolTip": "Edit the selected phase's details."}
+
+    def IsActive(self):
+        from .lifecycle import is_phase
+
+        return is_phase(_selected_object())
+
+    def Activated(self):
+        if self.IsActive():
+            _edit_phase_details(_selected_object())
+
+
+def _phase_options(phases):
+    return {f"{phase.LifecycleOrder}. {phase.Label}": phase for phase in phases}
+
+
+class AssignObjectsToPhase:
+    def GetResources(self):
+        return {
+            "MenuText": "Assign Objects to Phase…",
+            "ToolTip": "Assign selected BIM objects to a phase or return them to the original state.",
+        }
+
+    @staticmethod
+    def _objects():
+        from .lifecycle import is_bim_element
+
+        doc = App.ActiveDocument
+        if doc is None or Gui.Control.activeDialog():
+            return []
+        selection = Gui.Selection.getSelection()
+        if selection and all(obj.Document == doc and is_bim_element(obj)
+                             and not getattr(obj, "LifecycleSource", None) for obj in selection):
+            return selection
+        return []
+
+    def IsActive(self):
+        from .lifecycle import phases
+
+        return bool(self._objects() and phases(App.ActiveDocument))
+
+    def Activated(self):
+        from PySide import QtWidgets
+
+        from .lifecycle import assign_phase, phases
+
+        objects = self._objects()
+        if not objects:
+            return
+        doc = App.ActiveDocument
+        available = phases(doc)
+        if not available:
+            return
+        options = {"Original (no phase)": None}
+        options.update(_phase_options(available))
+        current = next((index for index, phase in enumerate(options.values())
+                        if all(getattr(obj, "LifecyclePhase", None) == phase for obj in objects)), 0)
+        parent = Gui.getMainWindow()
+        title = "Assign Objects to Phase"
+        label, accepted = QtWidgets.QInputDialog.getItem(parent, title, "Phase", list(options), current, False)
+        if accepted:
+            try:
+                assign_phase(doc, objects, options[label])
+            except (ValueError, RuntimeError) as error:
+                QtWidgets.QMessageBox.warning(parent, title, str(error))
+
+
+class CreateWindowVersion:
+    def GetResources(self):
+        return {
+            "MenuText": "Create Window Version…",
+            "ToolTip": "Create an editable window and host for a lifecycle phase.",
+            "Pixmap": ":/icons/Arch_Window.svg",
+        }
+
+    @staticmethod
+    def _available(window):
+        from .lifecycle import is_phase, phases
+        from .window_version import can_version_window
+
+        if not can_version_window(window):
+            return []
+        current = getattr(window, "LifecyclePhase", None)
+        order = current.LifecycleOrder if is_phase(current) else 0
+        return [phase for phase in phases(window.Document) if phase.LifecycleOrder > order]
+
+    def IsActive(self):
+        return bool(self._available(_selected_object()))
+
+    def Activated(self):
+        import Part
+        from PySide import QtWidgets
+
+        from .window_version import create_window_version
+
+        window = _selected_object()
+        options = _phase_options(self._available(window))
+        if not options:
+            return
+        parent = Gui.getMainWindow()
+        title = "Create Window Version"
+        label, accepted = QtWidgets.QInputDialog.getItem(parent, title, "Phase", list(options), 0, False)
+        if accepted:
+            try:
+                version = create_window_version(window, options[label])
+            except (ValueError, RuntimeError, Part.OCCError) as error:
+                QtWidgets.QMessageBox.warning(parent, title, str(error))
+                return
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(version)
+
+
 class CompareWallPhases:
     def GetResources(self):
         return {

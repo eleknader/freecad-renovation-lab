@@ -10,7 +10,7 @@ A hosted FreeCAD BIM window has its own geometry and also cuts an opening in its
 
 The [reference model](examples/Window%20Opening%20Renovation%20-%20BIM.FCStd) uses native BIM walls and hosted windows. It stores manually prepared existing and proposed wall states in the same model coordinates. A TechDraw sheet shows the existing wall, the material to remove, and the proposed wall side by side.
 
-**Compare wall phases** reads the two wall solids and uses geometric set operations to calculate three quantities.
+The reference comparison reads the two wall solids and uses geometric set operations to calculate three quantities.
 
 | Quantity | Geometry |
 |---|---|
@@ -18,64 +18,46 @@ The [reference model](examples/Window%20Opening%20Renovation%20-%20BIM.FCStd) us
 | Demolition | Material present in the existing wall only |
 | Infill | Material present in the proposed wall only |
 
-The command reports the volumes in the **Report view** without editing the model. Widening the reference opening from 900 mm to 1,500 mm gives **0.216 m³ of demolition**, **0 m³ of infill**, and **2.862 m³ of retained wall**. A separate check moves a 900 mm opening by 300 mm and finds **0.108 m³ each of demolition and infill**.
+The regression checks the volumes without saving changes to the reference model. Widening the reference opening from 900 mm to 1,500 mm gives **0.216 m³ of demolition**, **0 m³ of infill**, and **2.862 m³ of retained wall**. A separate check moves a 900 mm opening by 300 mm and finds **0.108 m³ each of demolition and infill**.
 
-## BIM workflow and IFC compatibility
+## Create and edit project phases in BIM
 
-Renovation Lab adds the opening, comparison and phase export commands to the **3D/BIM** menu of FreeCAD's **BIM workbench**.
+1. Install [`addon/`](addon/) as a local FreeCAD add-on. Copy or link the directory into the active FreeCAD `Mod` directory under the name `RenovationLab`. Restart FreeCAD and activate **BIM**. The prototype was tested with FreeCAD 26.3.0. [FreeCAD local add-on installation guide](https://www.freecad.org/dev/academy/guides/install/)
+2. Open a working copy of a document with a native BIM wall and hosted window. Choose **Manage → Lifecycle → Create Phase…**. Enter a name, such as **Window expansion**, and optionally a date or year and a description. The new phase has an empty **Members** list. Existing BIM objects start in the original state without phase membership.
+3. Select a phase and use **Phase Properties…** to change its details. The phase's native **Data** properties and the standard **F2** rename also work.
+4. Select the window and choose **Manage → Lifecycle → Assign Objects to Phase…** to record its first assignment. Expand **Members** under the chosen phase to find the window. Change the assignment using **Data → Lifecycle → Lifecycle Phase**. To return to the original state, choose **Original (no phase)** or clear the link. Undo and Redo cover phase creation and assignment. Use the native **Data** and **View** properties for ordinary BIM modelling.
 
-IFC compatibility is a requirement throughout development. Keep walls, openings, and their fillings as distinct BIM objects. Preserve the identity of retained elements across phase exports, and use the applicable IFC property sets for renovation status. Test IFC export and re-import whenever a change affects element identity, status, relationships, or geometry. Check that the selected phase has the expected geometry and that voiding and filling relationships survive the exchange. [IFC element status](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/PEnum_ElementStatus.htm) · [IFC opening relationships](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcOpeningElement.htm)
+Older prototype files can already contain automatically assigned links. Use **Original (no phase)** for objects that belong to the baseline.
 
-## Modify Opening in BIM
+## Change a window in a phase
 
-1. Open a working copy of the reference model in FreeCAD 26.3.0 and activate **BIM**. Select **Existing window** or **Existing wall** and run **3D/BIM → Modify Opening**. Finish any active Tasks panel before running the command.
-2. Set **Width** to `1500 mm` and leave **Horizontal offset** at `0 mm`. The panel previews **0.216 m³** of demolition and zero infill. Choose **Replace window** for a fixed BIM window or **Leave open** to keep the changed aperture empty. Accept the operation.
-3. Open **Opening phase elevations** to see the existing, work and proposed elevations. Select **Opening modification**, either linked opening, or the original or replacement window to edit the same operation.
-4. Select **Opening modification** and run **3D/BIM → Export Opening Phase to IFC**. Export **Existing** and **Proposed** separately. The IFC4.3 snapshots carry the same wall and opening IDs and an independent window ID for each filling. In the **Leave open** case, the proposed file still contains the wall void.
+1. Create a phase such as **Window expansion**. Select the original native BIM window and choose **Manage → Lifecycle → Create Window Version…**. Choose the phase where the change takes place.
+2. The command creates and selects a native window version and gives it an independent host wall. Both appear under the phase's **Members**. The first version starts at the original dimensions.
+3. Change **Data → Window → Width** on the window version. The native window updates its sketch and the host opening. The sketch constraints determine how the profile grows. The original window and host retain their geometry. Creating a version and modifying its width are separate Undo steps. Selecting the original window and the same phase again reuses the saved version.
 
-The first milestone supports one rectangular through-opening per straight, vertical BIM wall. The wall can be built from one horizontal line or from **Length**, **Width** and **Height**. The replacement uses a fixed native window preset. Regenerate the operation with **Modify Opening** after changing the original setup. The comparison sheet provided with the example remains available alongside the generated sheet.
+The pilot supports one sketch-based rectangular window in a straight wall with a single through-opening. The sketch must have native **Width** and **Height** constraints. The phase association of the version and its independent host is fixed at creation. Use FreeCAD's ordinary visibility controls to display the original or phase geometry. The project-wide **Set Active Phase…**, **Show Phase Changes** and **Export Phase to IFC…** commands remain disabled.
 
-The exported IFC4.3 files use typed `Status` enumerations. Native IFC 26.3.0 imports the geometry and keeps the underlying IFC data, but its property reader expects `NominalValue` and cannot load the enumeration into the property editor. The IFC status values can be read directly with IfcOpenShell. [IFC enumerated property documentation](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcPropertyEnumeratedValue.htm)
+## Opening research fixture
 
-## Opening phase history in BIM
+The [Window Opening Renovation reference model](examples/Window%20Opening%20Renovation%20-%20BIM.FCStd) and its scripts cover one rectangular through-opening in a straight BIM wall. A separate history regression generates the original wall, the installed window and the enlarged window. It also appends a named phase, exercises Undo and Redo, and checks geometry, drawing sources and IFC exchange. The opening-specific prototype commands remain available to existing scripts by command ID. The BIM menus expose the project-level Lifecycle workflow.
 
-Select the reference model's **Existing window** or **Existing wall** and choose **3D/BIM → Create Opening Phase History**. Set the enlarged width to 1,500 mm. The command uses the selected host and aperture to generate three chronological BIM states with fixed window presets.
+The IFC4.3 fixture keeps one wall identity across snapshots. It preserves the aperture identity when enlarged and uses a separate identity for each installed window. Its typed `Status` enumerations can be read with IfcOpenShell. The Native IFC 26.3.0 property editor expects `NominalValue` and cannot display these enumerations. [IFC opening relationships](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcOpeningElement.htm) · [IFC enumerated property documentation](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcPropertyEnumeratedValue.htm)
 
-| Phase | Wall volume | Wall removed since previous phase |
-|---|---:|---:|
-| Original wall, without an opening | 3.402 m³ | — |
-| Window installed, 900 mm wide | 3.078 m³ | 0.324 m³ |
-| Window enlarged, 1,500 mm wide | 2.862 m³ | 0.216 m³ |
-
-Select a phase under **Opening phase history** and choose **Show Opening History Phase** in the **3D/BIM** menu. Open **Opening history elevations** to compare all three states on one TechDraw sheet. Rename a phase in the model tree with **F2**. The matching elevation caption follows the new name.
-
-To record a later renovation, select the last phase, its wall, opening, or window. Run **3D/BIM → Modify Opening**, enter a **New phase name** and set the proposed dimensions. Accepting the task creates the next phase and a TechDraw sheet showing the preceding and new states. The new phase stores the opening dimensions, its name and a link to the preceding phase. Its demolition and infill quantities are measured against that preceding phase.
-
-With a phase selected, **Export Opening Phase to IFC** writes its IFC4.3 snapshot and records its name in `IfcProject.Phase`. The wall keeps one `GlobalId` across all three files. The opening first appears in the second file and keeps its ID when enlarged. Each installed window has its own ID and a filling relationship to that phase's opening. [IFC project phase](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcProject.htm) · [IFC opening relationships](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcOpeningElement.htm)
-
-The history prototype supports one sequence per document for a straight wall with one rectangular opening. Each new modification follows the last phase. Editing an opening within an existing phase and adding work to a selected historical phase are future milestones.
-
-## Try the prototype
-
-1. Install [`addon/`](addon/) as a local FreeCAD add-on. Copy or link the whole directory into the active FreeCAD `Mod` directory under the name `RenovationLab`. Restart FreeCAD. The prototype was tested with FreeCAD 26.3.0. [FreeCAD local add-on installation guide](https://www.freecad.org/dev/academy/guides/install/)
-2. Open the reference model and switch to the **BIM** workbench. In the model tree, select **Existing wall** first and then add **Proposed wall** to the selection.
-3. Run **3D/BIM → Compare wall phases**. Read the results in **Report view**, then open **Phase Elevations · TechDraw** to inspect the geometry on the drawing sheet.
-
-For developers, `bash scripts/freecad-dev.sh check` runs the [reference comparison](scripts/check_model.py), [Modify Opening checks](scripts/check_opening.py) and [phase history checks](scripts/check_history.py). The checks cover geometry, undo and redo, save and reopen, phase names and drawing sources, IFC schema and relationships, and Native IFC wall geometry on re-import.
+Run `bash scripts/freecad-dev.sh check` to exercise the [reference comparison](scripts/check_model.py), [opening changes](scripts/check_opening.py), and [phase membership and editable window versions](scripts/check_history.py). Set `RENOVATION_LIFECYCLE_MODEL` to a local example with a BIM `Wall` and hosted `Window` to exercise version creation and editing on that file.
 
 ## Develop in one FreeCAD session
 
 On macOS, run `bash scripts/freecad-dev.sh gui` to start or focus the development session. Startup skips opening a model automatically. Run `bash scripts/freecad-dev.sh gui --example` when you want the working copy of the reference model, or pass a document path to open it in the same window. If FreeCAD was started outside the launcher, quit it once before starting the development session so macOS can apply the development profile.
 
-After editing the command, Tasks panel, geometry or IFC code, finish any active task and choose **3D/BIM → Reload Renovation Lab Code** in BIM. Open documents stay in the session. For an existing opening modification, rerun the operation to update its generated geometry. Restart FreeCAD when changing startup registration in `init_gui.py`, the add-on manifest, or FreeCAD itself. The automated checks run through FreeCADCmd with a temporary profile and no GUI window.
+After editing the command, Tasks panel, geometry or IFC code, finish any active task and choose **Manage → Reload Renovation Lab Code** in BIM. This command is registered for the development profile. Open documents stay in the session. Restart FreeCAD when changing startup registration in `init_gui.py`, the add-on manifest, or FreeCAD itself. The automated checks run through FreeCADCmd with a temporary profile and no GUI window.
 
 ## Building lifecycle roadmap
 
-The next milestone moves phase creation to the project level. A phase has a stable identity, an editable name, and a place in the building's timeline. The first phase records the known building state, which can be modelled from an archived drawing. Later phases can contain several changes to native BIM elements.
+Phases belong to the project and each has a stable object link, an editable name and a place in the building's timeline. The first phase records the known building state, which can be modelled from an archived drawing.
 
-- **Work in BIM.** The proposed **Lifecycle** toolbar and **3D/BIM → Lifecycle** menu provide **Active Phase**, **Create Phase** and **Edit in Phase**. Create a phase before selecting a building element, then use **Edit in Phase** to prepare a native BIM representation for editing in FreeCAD's **Data** properties. Editing that representation again updates the same phase change. The toolbar identifies the active phase by name, and the model tree groups phases under **Lifecycle Phases**.
+- **Work in BIM.** Use **Manage → Lifecycle** to maintain phases. Set phase membership in the object's **Data** properties alongside native modelling properties. An active-phase selector and phase-specific geometry are planned for later work.
 - **Keep the model editable and reversible.** Evaluate the host wall, opening, and filling together. Recompute dependent phase states and quantities when a change is edited. Use FreeCAD's Undo and Redo for phase creation, renaming and object changes. Track material replacement and window removal as work even when the geometric difference is zero. [FreeCAD document transactions](https://github.com/FreeCAD/FreeCAD/blob/main/src/App/Document.h)
 - **Use the standard TechDraw workflow.** Supply model geometry and change geometry for a selected phase. Let users place views on their own sheets. A change view can show demolition and additions in the same projection, while a state view can document the original or completed building. Each view retains its phase reference when the active phase in 3D changes. [FreeCAD TechDraw views](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/TechDraw_View.md)
 - **Preserve IFC exchange.** Keep element identities and the wall, opening and filling relationships across exports. Resolve the geometry and IFC status against the phase chosen for export. [IFC project phase](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcProject.htm) · [IFC element status](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/PEnum_ElementStatus.htm)
 
-The first acceptance case remains a straight wall with a 900 mm opening. Create a project phase, use **Edit in Phase** on the window, and widen it to 1,500 mm through its native properties. The host cut should update and yield **0.216 m³ of demolition**. Verify that renaming, Undo and Redo, save and reopen, a manually placed TechDraw view, and IFC export all refer to the same phase. Then test correcting that change and recording a second change in the same phase.
+The geometry acceptance case remains a straight wall with a 900 mm opening. Widen it to 1,500 mm in a renovation phase through native properties, then verify the host cut, **0.216 m³ of demolition** and the preserved original state. Check the same phase through Undo, Redo, save and reopen, a manually placed TechDraw view and IFC export.
