@@ -6,19 +6,20 @@ Renovation Lab is a FreeCAD BIM add-on prototype for modelling, documenting and 
 
 A hosted FreeCAD BIM window has its own geometry and also cuts an opening in its host wall. Hiding the window leaves the cut in the wall. A renovation model needs to represent the existing and proposed wall geometries so that both can be drawn and the material to remove or add can be measured. Moving an opening can leave the total wall volume unchanged even though the work requires both demolition and infill. [FreeCAD BIM Window documentation](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/Arch_Window.md)
 
-## Reference model
+## Try the lifecycle example
 
-The [reference model](examples/Window%20Opening%20Renovation%20-%20BIM.FCStd) uses native BIM walls and hosted windows. It stores manually prepared existing and proposed wall states in the same model coordinates. A TechDraw sheet shows the existing wall, the material to remove, and the proposed wall side by side.
+Open the example in FreeCAD with Renovation Lab installed and activate the **BIM** workbench. It contains a native BIM wall and hosted window in the original state and independent versions of both in the **Window change** lifecycle phase. [Wall with one window.FCStd](examples/Wall%20with%20one%20window.FCStd)
 
-The comparison reads the two wall solids and calculates three quantities.
+| State | Window and opening |
+|---|---:|
+| Original | 1,000 × 1,000 mm |
+| Window change | 1,500 × 800 mm |
 
-| Quantity | Geometry |
-|---|---|
-| Retained | Material common to both wall states |
-| Demolition | Material present in the existing wall only |
-| Infill | Material present in the proposed wall only |
+1. Use **Manage → Lifecycle → Set Active Phase…** to switch between the original and revised BIM geometry in 3D.
+2. Expand **Lifecycle Phases → Window change → Wall · phase version → Window · phase version**. Double-click **Window opening change** to see demolition in red, infill in green and retained wall in grey. Its **Data → Phase Changes** properties report **0.080 m³ of demolition**, **0.040 m³ of infill** and **2.720 m³ of retained wall**.
+3. Open **Page - Original** and **Page - Window opening change** in TechDraw to see the original wall and the work required at the opening.
 
-Widening the reference opening from 900 mm to 1,500 mm gives **0.216 m³ of demolition**, **0 m³ of infill**, and **2.862 m³ of retained wall**.
+The repository also includes a manually prepared wall comparison with three elevations on one TechDraw sheet. Widening its opening from 900 mm to 1,500 mm gives **0.216 m³ of demolition**, **0 m³ of infill** and **2.862 m³ of retained wall**. [Window Opening Renovation - BIM.FCStd](examples/Window%20Opening%20Renovation%20-%20BIM.FCStd)
 
 ## Create and edit project phases in BIM
 
@@ -41,7 +42,7 @@ Each changed opening has one entry directly under its window version, such as **
 
 The preview shows retained wall material in grey, demolition in red and infill in green. Hiding the change row or its phase hides the preview. **Set Active Phase…** returns to the BIM state of the selected phase. **Create Change Drawing…** places a live elevation with separate demolition and infill hatches on a new or existing TechDraw sheet.
 
-Undo and Redo update the opening, change quantities and preview. Deleting a comparison input clears its derived geometry. Undo restores the links and regenerates the comparison.
+Undo and Redo update the opening, change quantities and preview. Deleting a lifecycle phase removes its editable window and wall versions and their opening change geometry. Undo restores the phase and its data together.
 
 ## IFC export
 
