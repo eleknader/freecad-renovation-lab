@@ -35,6 +35,7 @@ class Source:
     solid: object
     gross: object
     cut: object
+    other_windows: tuple
 
     def initial_dimensions(self):
         if self.operation:
@@ -75,8 +76,8 @@ def can_select(obj):
             or "OriginalOpening" in obj.PropertiesList)
 
 
-def resolve(selected):
-    """Resolve the target and verify that the BIM wall has exactly one supported cut."""
+def resolve(selected, *, allow_other_windows=False):
+    """Resolve the target and verify the cuts in its native wall."""
     operation = getattr(selected, "RenovationOperation", None)
     if "OriginalOpening" in selected.PropertiesList:
         operation = selected
@@ -102,8 +103,15 @@ def resolve(selected):
             or (wall.Placement.Rotation.multVec(App.Vector(0, 0, 1)) - App.Vector(0, 0, 1)).Length > TOLERANCE
             or not wall.getGlobalPlacement().isSame(wall.Placement)):
         raise ValueError("Select a straight, vertical BIM wall with a single material layer.")
-    if _hosted_objects(wall) != [selected]:
+    others = tuple(obj for obj in _hosted_objects(wall) if obj != selected)
+    if others and not (allow_other_windows and kind == "Window"):
         raise ValueError("Modify Opening supports a single cut in the source wall.")
+    if any(getattr(obj, "IfcType", None) != "Window" or obj.Hosts != [wall]
+           or getattr(obj, "FillsOpening", None) or getattr(obj, "Subvolume", None)
+           or (getattr(obj, "CloneOf", None) and not getattr(obj, "LifecycleRetained", False))
+           or not callable(getattr(getattr(obj, "Proxy", None), "getSubVolume", None))
+           for obj in others):
+        raise ValueError("A shared wall supports other native BIM windows with standard wall cutters.")
 
     opening = selected if kind == OPENING_TYPE else None
     window = selected if kind == "Window" else None
@@ -116,10 +124,10 @@ def resolve(selected):
             raise ValueError("The opening has more than one filling.")
         window = next(iter(fillings), None)
 
-    return _source_geometry(wall, selected, opening, window, operation)
+    return _source_geometry(wall, selected, opening, window, operation, other_windows=others)
 
 
-def _source_geometry(wall, cutter, opening, window, operation=None):
+def _source_geometry(wall, cutter, opening, window, operation=None, *, other_windows=()):
     """Resolve the same through-opening geometry for either hosting convention."""
     solid = model_shape(wall)
     frame = _wall_frame(wall)
@@ -133,10 +141,16 @@ def _source_geometry(wall, cutter, opening, window, operation=None):
     original = _placed(cut, inverse).BoundBox
     opening_box = _box(bounds, original.XMin, original.ZMin, original.XLength, original.ZLength)
     expected = gross.cut(_placed(opening_box, frame))
+    for other in other_windows:
+        other_cut = other.Proxy.getSubVolume(other, host=wall)
+        if not other_cut or other_cut.isNull():
+            raise ValueError(f"{other.Label} has no wall cutter.")
+        expected = expected.cut(other_cut)
     diff, _, _ = compare_shapes(solid, expected)
     if max(diff.demolition_m3, diff.infill_m3) > 1e-8:
-        raise ValueError("The wall must have one rectangular through-opening.")
-    return Source(wall, opening, window, operation, frame, bounds, original, solid, gross, cut)
+        raise ValueError("The wall must reproduce the selected rectangular through-opening and all other cuts.")
+    return Source(wall, opening, window, operation, frame, bounds, original, solid, gross, cut,
+                  other_windows)
 
 
 def _wall_frame(wall):

@@ -2,9 +2,9 @@
 
 import FreeCAD as App
 
-from .geometry import compare_walls
+from .geometry import WALL_TYPES, compare_shapes, model_shape
 from .lifecycle import _set_membership, is_phase, phase_members, phases
-from .opening import make_rectangular_wall, resolve
+from .opening import _hosted_objects, make_rectangular_wall, resolve
 
 
 def can_version_window(window):
@@ -42,12 +42,12 @@ def _phase_order(window):
 
 
 def window_version_phases(window):
-    """Include the phase of a membership-only window so it can be converted in place."""
+    """Include the current phase when the selected window can become editable there."""
     if not can_version_window(window):
         return []
     current = getattr(window, "LifecyclePhase", None)
     order = _phase_order(window)
-    convertible = window == _original(window)
+    convertible = window == _original(window) or getattr(window, "LifecycleRetained", False)
     return [phase for phase in phases(window.Document)
             if phase.LifecycleOrder > order or (convertible and phase == current)]
 
@@ -83,18 +83,22 @@ def _show_window_phase(doc, phase):
     from .phase_changes import hide_phase_previews
 
     hide_phase_previews(doc)
+    window_states = set()
+    active_windows = set()
     for original in window_version_sources(doc):
         versions = window_versions(original)
+        window_states.update(versions)
         active = window_for_phase(versions, phase)
-        for version in versions:
-            if version != active:
-                version.Hosts[0].Visibility = False
-                version.Visibility = False
         if active is not None:
-            active.Hosts[0].Visibility = True
-            active.Visibility = True
-            if active.Base:
-                active.Base.Visibility = False
+            active_windows.add(active)
+
+    active_hosts = {window.Hosts[0] for window in active_windows}
+    for host in {window.Hosts[0] for window in window_states}:
+        host.Visibility = host in active_hosts
+    for window in window_states:
+        window.Visibility = window in active_windows
+        if window in active_windows and window.Base:
+            window.Base.Visibility = False
 
 
 def remove_phase_versions(phase):
@@ -105,15 +109,16 @@ def remove_phase_versions(phase):
     doc = phase.Document
     versions = [obj for obj in phase_members(phase) if "LifecycleSource" in obj.PropertiesList]
     windows = {obj for obj in versions if getattr(obj, "IfcType", None) == "Window"}
+    sources = {window.LifecycleSource for window in windows if can_version_window(window.LifecycleSource)}
     comparisons = [obj for obj in doc.Objects if "ChangeWindow" in obj.PropertiesList]
     owned = [obj for obj in comparisons if obj.TargetPhase == phase or obj.ChangeWindow in windows]
     affected = [obj for obj in comparisons if obj not in owned and obj.PreviousWindow in windows]
-    visible = {window for window in windows
-               if window.Visibility or any(host.Visibility for host in window.Hosts)}
-    visible.update(result.ChangeWindow for result in owned
-                   if result.Visibility and result.ChangeWindow in windows)
-    sources_to_show = {window.LifecycleSource for window in visible
-                       if can_version_window(window.LifecycleSource)}
+    preview_hosts = {_original(result.ChangeWindow).Hosts[0] for result in owned
+                     if result.Visibility and can_version_window(
+                         getattr(result.ChangeWindow, "LifecycleSource", None))}
+    sources_to_show = {source for window in windows for source in (window.LifecycleSource,)
+                       if can_version_window(source) and (source.Hosts[0] in preview_hosts
+                           or window.Visibility or any(host.Visibility for host in window.Hosts))}
 
     sketches = {window.Base for window in windows
                 if window.Base and window.Base.isDerivedFrom("Sketcher::SketchObject")
@@ -127,6 +132,8 @@ def remove_phase_versions(phase):
     for obj in (*windows, *(obj for obj in versions if obj not in windows), *sketches):
         doc.removeObject(obj.Name)
 
+    for source in sources:
+        _refresh_retained_windows(source)
     for result in affected:
         preceding = previous_window(result.ChangeWindow)
         result.PreviousWindow = preceding
@@ -149,43 +156,68 @@ def create_window_version(selected, phase):
     if not can_version_window(selected):
         raise ValueError("Select a native BIM window hosted by one wall.")
     original = _original(selected)
-    for candidate in window_versions(selected)[1:]:
-        if candidate.LifecyclePhase == phase:
-            return candidate
-
+    states = window_versions(original)
+    existing = next((state for state in states[1:] if state.LifecyclePhase == phase), None)
+    if existing is not None and not getattr(existing, "LifecycleRetained", False):
+        return existing
     if phase not in window_version_phases(selected):
         raise ValueError("Choose a later phase than the selected window's phase.")
 
-    source = resolve(selected)
-    base = selected.Base
-    if (source.window != selected or not base or not base.isDerivedFrom("Sketcher::SketchObject")
+    previous = _preceding_window(original, phase)
+    source_window = (previous.CloneOf or original) if getattr(previous, "LifecycleRetained", False) else previous
+    source = resolve(source_window, allow_other_windows=True)
+    base = source_window.Base
+    if (source.window != source_window or not base or not base.isDerivedFrom("Sketcher::SketchObject")
             or base.ExternalGeometry or getattr(base, "MapMode", "Deactivated") != "Deactivated"
             or not {"Width", "Height"} <= {constraint.Name for constraint in base.Constraints}):
         raise ValueError("Select a window with an independent sketch and Width and Height constraints.")
 
     doc.openTransaction("Create Window Phase Version")
     try:
-        if getattr(selected, "LifecyclePhase", None) == phase:
-            _set_membership(doc, [selected], None)
-        wall = make_rectangular_wall(source)
-        wall.Label = f"{_original(source.wall).Label} · phase version"
-        wall.IfcType = source.wall.IfcType
-        window = _copy_window(source, wall)
-        for version, parent in ((wall, source.wall), (window, selected)):
-            version.addProperty("App::PropertyLink", "LifecycleSource", "Lifecycle",
-                                "Original BIM element represented by this phase version")
-            version.LifecycleSource = _original(parent)
-            version.setEditorMode("LifecycleSource", 1)
-        _set_membership(doc, [window, wall], phase)
-        for version in (wall, window):
+        if getattr(original, "LifecyclePhase", None) == phase:
+            _set_membership(doc, [original], None)
+        original_wall = original.Hosts[0]
+        wall = next((state for state in _wall_versions(original_wall)
+                     if getattr(state, "LifecyclePhase", None) == phase and state != original_wall), None)
+        new_members = []
+        if wall is None:
+            wall = make_rectangular_wall(source)
+            wall.IfcType = original_wall.IfcType
+            _link_version(wall, original_wall)
+            new_members.append(wall)
+
+        hosted = {_original(window): window for window in _hosted_objects(wall)}
+        expected = source.gross
+        for item in _hosted_objects(original_wall):
+            in_phase = hosted.get(item)
+            baseline = _preceding_window(item, phase)
+            cutter_source = source_window if item == original else in_phase or baseline
+            cut = cutter_source.Proxy.getSubVolume(cutter_source, host=wall)
+            if not cut or cut.isNull():
+                raise ValueError(f"{cutter_source.Label} has no wall cutter.")
+            expected = expected.cut(cut)
+            if item == original:
+                window = _copy_window(source_window, wall, existing=in_phase)
+                version = window
+            elif in_phase is None:
+                version = _retain_window(baseline, wall)
+            else:
+                continue
+            if in_phase is None:
+                _link_version(version, item)
+                new_members.append(version)
+        _set_membership(doc, new_members, phase)
+        for version in new_members:
             version.setEditorMode("LifecyclePhase", 1)
         doc.recompute()
-        volumes = compare_walls(source.wall, wall)
+        volumes, _, _ = compare_shapes(expected, model_shape(wall))
         if not window.Shape.Solids or max(volumes.demolition_m3, volumes.infill_m3) > 1e-8:
             raise ValueError("The native phase version could not reproduce the source window opening.")
         ensure_phase_change(window)
+        _refresh_retained_windows(original)
         for later in window_versions(window)[1:]:
-            if _phase_order(later) > phase.LifecycleOrder and phase_change_result(later):
+            if (_phase_order(later) > phase.LifecycleOrder
+                    and not getattr(later, "LifecycleRetained", False) and phase_change_result(later)):
                 ensure_phase_change(later)
         doc.recompute()
         if App.GuiUp:
@@ -197,17 +229,84 @@ def create_window_version(selected, phase):
     return window
 
 
-def _copy_window(source, host):
+def _wall_versions(wall):
+    original = _original(wall)
+    return [original, *(obj for obj in original.InList
+                        if getattr(obj, "LifecycleSource", None) == original
+                        and getattr(obj, "IfcType", None) in WALL_TYPES and is_phase(obj.LifecyclePhase))]
+
+
+def _preceding_window(window, phase):
+    original = _original(window)
+    earlier = [state for state in window_versions(original)[1:]
+               if _phase_order(state) < phase.LifecycleOrder]
+    return max(earlier, key=_phase_order, default=original)
+
+
+def _link_version(version, source):
+    version.addProperty("App::PropertyLink", "LifecycleSource", "Lifecycle",
+                        "Original BIM element represented by this phase version")
+    version.LifecycleSource = source
+    version.setEditorMode("LifecycleSource", 1)
+
+
+def _set_retained_source(retained, source):
+    retained.CloneOf = source
+    retained.Material = source.Material
+    retained.Normal = source.Normal
+    retained.setExpression("Placement", f"{source.Name}.Placement")
+
+
+def _refresh_retained_windows(original):
+    source = original
+    for version in sorted(window_versions(original)[1:], key=_phase_order):
+        if getattr(version, "LifecycleRetained", False):
+            if version.CloneOf != source:
+                _set_retained_source(version, source)
+        else:
+            source = version
+
+
+def _retain_window(peer, host):
     import Arch
 
-    original = source.window
+    source = peer.CloneOf if getattr(peer, "LifecycleRetained", False) else peer
+    retained = Arch.makeWindow()
+    retained.IfcType = source.IfcType
+    _set_retained_source(retained, source)
+    retained.Hosts = [host]
+    retained.addProperty("App::PropertyBool", "LifecycleRetained", "Lifecycle",
+                         "Uses the preceding window in this wall state")
+    retained.LifecycleRetained = True
+    retained.setEditorMode("LifecycleRetained", 2)
+    for prop in ("CloneOf", "Hosts", "Placement", "Width", "Height", "Normal", "HoleWire", "HoleDepth"):
+        retained.setEditorMode(prop, 1)
+    return retained
+
+
+def _copy_window(original, host, *, existing=None):
+    import Arch
+
     sketch = original.Document.copyObject(original.Base, False)
     # Keep the evaluated profile and placement independent from the original's inputs.
     for path, _ in sketch.ExpressionEngine:
         sketch.setExpression(path, None)
     sketch.Placement = original.Base.Placement
-    window = Arch.makeWindow(sketch, original.Width.Value, original.Height.Value,
-                             original.WindowParts, f"{_original(original).Label} · phase version")
+    if existing is None:
+        window = Arch.makeWindow(sketch, original.Width.Value, original.Height.Value, original.WindowParts)
+    else:
+        window = existing
+        window.setExpression("Placement", None)
+        window.CloneOf = None
+        window.Base = sketch
+        window.WindowParts = original.WindowParts
+        window.Width = original.Width
+        window.Height = original.Height
+        window.LifecycleRetained = False
+        for prop in ("CloneOf", "Hosts", "Placement", "Width", "Height", "Normal", "HoleWire", "HoleDepth"):
+            window.setEditorMode(prop, 0)
+        if App.GuiUp:
+            sketch.Visibility = False
     window.IfcType = "Window"
     window.Placement = original.Placement
     for prop in ("Frame", "Offset", "Normal", "AutoNormalReversed", "HoleDepth", "HoleWire",

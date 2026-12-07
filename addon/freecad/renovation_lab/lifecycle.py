@@ -94,6 +94,12 @@ def _can_group_host(host, phase):
 
 def _refresh_phase_members(phase, members):
     member_set = set(members)
+    for obj in members:
+        source = getattr(obj, "LifecycleSource", None)
+        if source:
+            label = f"{source.Label} - {phase.Label}"
+            if obj.Label != label:
+                obj.Label = label
     windows = {obj: obj.Hosts[0] for obj in members if getattr(obj, "LifecycleSource", None)
                and getattr(obj, "IfcType", None) == "Window" and len(getattr(obj, "Hosts", [])) == 1}
     hosts = [host for host in dict.fromkeys(windows.values()) if host in member_set
@@ -162,6 +168,9 @@ class MembershipObserver:
 
     def slotChangedObject(self, obj, prop):
         if prop == "LifecyclePhase":
+            _refresh_members(obj.Document)
+        elif prop == "Label" and (is_phase(obj) or any(
+                getattr(dependent, "LifecycleSource", None) == obj for dependent in obj.InList)):
             _refresh_members(obj.Document)
         elif prop == "Base" and getattr(obj, "IfcType", None) == "Window" and not obj.Base:
             if obj.Document.Restoring or obj.Document.Transacting or not obj.Hosts:

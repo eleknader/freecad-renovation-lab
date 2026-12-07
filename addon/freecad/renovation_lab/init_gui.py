@@ -11,8 +11,10 @@ RELOAD_COMMAND = "RenovationLab_ReloadCode"
 LIFECYCLE_COMMANDS = (
     "RenovationLab_CreatePhase", "RenovationLab_PhaseProperties", "RenovationLab_AssignObjectsToPhase",
     "RenovationLab_CreateWindowVersion", "RenovationLab_SetActivePhase",
-    "RenovationLab_ShowPhaseChanges", "RenovationLab_CreateChangeDrawing", "RenovationLab_ExportPhase",
+    "RenovationLab_ShowPhaseChanges", "RenovationLab_ExportPhase",
 )
+if DEVELOPMENT:
+    LIFECYCLE_COMMANDS += ("RenovationLab_CreateChangeDrawing",)
 
 
 class CommandBinding:

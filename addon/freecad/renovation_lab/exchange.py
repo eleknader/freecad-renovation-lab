@@ -52,7 +52,9 @@ def export_window_phase(selected, phase, path):
     if window is None:
         raise ValueError("This window is absent from the selected phase.")
     window.Document.recompute()
-    source = resolve(window)
+    source = resolve(window, allow_other_windows=True)
+    if source.other_windows:
+        raise ValueError("Window phase IFC export requires a wall with one opening.")
     opening_cut = source.gross.common(source.cut)
     if not opening_cut.Solids:
         raise ValueError("The window has no opening inside its host wall.")
