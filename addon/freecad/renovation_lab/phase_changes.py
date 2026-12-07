@@ -316,8 +316,7 @@ class PhaseChangeSolid:
             _set_window_shape(obj, source.ChangeWindow, shape if shape.Solids else Part.Shape())
         else:
             obj.Shape = Part.Shape()
-            if obj.Visibility:
-                obj.Visibility = False
+        _set_solid_visibility(obj, bool(source and source.Visibility))
 
     def dumps(self):
         return None
@@ -330,10 +329,15 @@ def preview_solids(result):
     return [obj for obj in result.InList if getattr(obj, "ChangeComparison", None) == result]
 
 
+def _set_solid_visibility(solid, show):
+    visible = show and not solid.Shape.isNull()
+    if solid.Visibility != visible:
+        solid.Visibility = visible
+
+
 def _sync_preview_visibility(result):
     for solid in preview_solids(result):
-        if solid.Visibility != result.Visibility:
-            solid.Visibility = result.Visibility
+        _set_solid_visibility(solid, result.Visibility)
 
 
 def _update_preview_visibility(result):
