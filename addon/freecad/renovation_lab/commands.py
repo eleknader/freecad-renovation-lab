@@ -135,7 +135,8 @@ class AssignObjectsToPhase:
             return []
         selection = Gui.Selection.getSelection()
         if selection and all(obj.Document == doc and is_bim_element(obj)
-                             and not getattr(obj, "LifecycleSource", None) for obj in selection):
+                             and not (getattr(obj, "LifecycleSource", None) or getattr(obj, "FillsOpening", None)
+                                      or getattr(obj, "LifecycleOpening", False)) for obj in selection):
             return selection
         return []
 
@@ -226,6 +227,112 @@ def _window_phase_options(doc):
     return {"Original": None, **_phase_options(phases(doc))}
 
 
+def _opening_action_dialog(selected, *, operation="add"):
+    import Part
+    from PySide import QtWidgets
+
+    from .phase_openings import action_phases, add_opening, fit_window, fitting_phases, remove_window
+
+    removal = operation == "remove"
+    fitting = operation == "fit"
+    options = _phase_options(fitting_phases(selected) if fitting else action_phases(selected, removal=removal))
+    if not options:
+        return
+    parent = Gui.getMainWindow()
+    title = {"add": "Add Opening in Phase", "fit": "Fit Window in Phase", "remove": "Remove Window in Phase"}[operation]
+    dialog = QtWidgets.QDialog(parent)
+    dialog.setWindowTitle(title)
+    form = QtWidgets.QFormLayout(dialog)
+    form.addRow({"add": "Wall", "fit": "Opening", "remove": "Window"}[operation], QtWidgets.QLabel(selected.Label))
+    phase = QtWidgets.QComboBox()
+    phase.addItems(list(options))
+    if fitting:
+        current = getattr(selected, "LifecyclePhase", None)
+        next_phase = next((index for index, value in enumerate(options.values()) if value != current), 0)
+        phase.setCurrentIndex(next_phase)
+    form.addRow("Phase", phase)
+    fields = {}
+    if removal:
+        outcome = QtWidgets.QComboBox()
+        outcome.addItems(["Keep Opening", "Fill Opening"])
+        form.addRow("Opening after removal", outcome)
+    else:
+        name = QtWidgets.QLineEdit("Window" if fitting else "Opening")
+        form.addRow("Name", name)
+    if operation == "add":
+        for key, label, value, minimum in (("width", "Width", 1200, 0.01), ("height", "Height", 1000, 0.01),
+                                            ("left", "Distance from wall left end", 1000, 0),
+                                            ("sill", "Height above wall base", 800, 0)):
+            field = QtWidgets.QDoubleSpinBox()
+            field.setRange(minimum, 1e6)
+            field.setDecimals(2)
+            field.setSuffix(" mm")
+            field.setValue(value)
+            fields[key] = field
+            form.addRow(label, field)
+    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addRow(buttons)
+    try:
+        if dialog.exec() == QtWidgets.QDialog.Accepted:
+            chosen = options[phase.currentText()]
+            if removal:
+                obj = remove_window(selected, chosen, keep_opening=outcome.currentIndex() == 0)
+            elif fitting:
+                obj = fit_window(selected, chosen, name=name.text())
+            else:
+                obj = add_opening(selected, chosen, name=name.text(),
+                                  **{key: field.value() for key, field in fields.items()})
+            _select_object(obj)
+    except (ValueError, RuntimeError, Part.OCCError) as error:
+        QtWidgets.QMessageBox.warning(parent, title, str(error))
+    finally:
+        dialog.deleteLater()
+
+
+class AddOpeningInPhase:
+    def GetResources(self):
+        return {"MenuText": "Add Opening in Phase…", "ToolTip": "Create an empty opening in a selected wall phase."}
+
+    def IsActive(self):
+        from .phase_openings import action_phases
+
+        return bool(action_phases(_selected_object()))
+
+    def Activated(self):
+        if self.IsActive():
+            _opening_action_dialog(_selected_object())
+
+
+class RemoveWindowInPhase:
+    def GetResources(self):
+        return {"MenuText": "Remove Window in Phase…", "ToolTip": "Remove a window while preserving earlier phases."}
+
+    def IsActive(self):
+        from .phase_openings import action_phases
+
+        return bool(action_phases(_selected_object(), removal=True))
+
+    def Activated(self):
+        if self.IsActive():
+            _opening_action_dialog(_selected_object(), operation="remove")
+
+
+class FitWindowInPhase:
+    def GetResources(self):
+        return {"MenuText": "Fit Window in Phase…", "ToolTip": "Install a window in an existing empty BIM opening."}
+
+    def IsActive(self):
+        from .phase_openings import fitting_phases
+
+        return bool(fitting_phases(_selected_object()))
+
+    def Activated(self):
+        if self.IsActive():
+            _opening_action_dialog(_selected_object(), operation="fit")
+
+
 class SetActivePhase:
     def GetResources(self):
         return {
@@ -234,10 +341,10 @@ class SetActivePhase:
         }
 
     def IsActive(self):
-        from .window_version import window_version_sources
+        from .lifecycle import phases
 
         doc = App.ActiveDocument
-        return doc is not None and not Gui.Control.activeDialog() and bool(window_version_sources(doc))
+        return doc is not None and not Gui.Control.activeDialog() and bool(phases(doc))
 
     def Activated(self):
         from PySide import QtWidgets

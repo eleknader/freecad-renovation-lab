@@ -76,7 +76,8 @@ fi
 printf '%s\n' "$output"
 if [[ "$output" != *"RENOVATION_CHECK_OK"* || "$output" != *"MODIFY_OPENING_CHECK_OK"* ||
       "$output" != *"OPENING_HISTORY_CHECK_OK"* || "$output" != *"FULL_HOST_EXCHANGE_CHECK_OK"* ||
-      "$output" != *"PHASE_SUMMARY_CHECK_OK"* ]]; then
+      "$output" != *"PHASE_SUMMARY_CHECK_OK"* || "$output" != *"PHASE_OPENINGS_CHECK_OK"* ||
+      "$output" != *"FIT_WINDOW_CHECK_OK"* ]]; then
     printf 'The FreeCAD checks did not finish successfully.\n' >&2
     exit 1
 fi

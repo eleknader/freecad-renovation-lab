@@ -1,12 +1,14 @@
 """Editable native window and host versions for a lifecycle phase."""
 
 from math import isclose, isfinite
+from types import SimpleNamespace
 
 import FreeCAD as App
 
 from .geometry import WALL_TYPES, compare_shapes, model_shape
 from .lifecycle import _set_membership, is_phase, phase_members, phases
-from .opening import _hosted_objects, make_rectangular_wall, resolve
+from .opening import (OPENING_TYPE, _hosted_objects, _set_filled_opening, _wall_geometry,
+                      make_rectangular_wall, opening_fillings, resolve)
 
 
 def can_version_window(window):
@@ -53,8 +55,11 @@ def window_version_phases(window):
     current = getattr(window, "LifecyclePhase", None)
     order = _phase_order(window)
     convertible = window == _original(window) or getattr(window, "LifecycleRetained", False)
+    removal = next((obj.LifecyclePhase for obj in _original(window).InList
+                    if getattr(obj, "RemovedWindow", None) == _original(window)), None)
     return [phase for phase in phases(window.Document)
-            if phase.LifecycleOrder > order or (convertible and phase == current)]
+            if (phase.LifecycleOrder > order or (convertible and phase == current))
+            and (removal is None or phase.LifecycleOrder < removal.LifecycleOrder)]
 
 
 def window_version_sources(doc):
@@ -88,47 +93,73 @@ def _show_window_phase(doc, phase):
     from .phase_changes import hide_phase_previews
 
     hide_phase_previews(doc)
-    window_states = set()
-    active_windows = set()
-    for original in window_version_sources(doc):
-        versions = window_versions(original)
-        window_states.update(versions)
-        active = window_for_phase(versions, phase)
-        if active is not None:
-            active_windows.add(active)
+    origins = {obj.LifecycleSource for obj in doc.Objects
+               if getattr(obj, "IfcType", None) in WALL_TYPES and getattr(obj, "LifecycleSource", None)}
+    origins.update(window.Hosts[0] for window in window_version_sources(doc))
+    for original in origins:
+        versions = _wall_versions(original)
+        active = version_for_phase(versions, phase)
+        for wall in versions:
+            wall.Visibility = wall == active
+            _show_wall_openings(wall, wall == active)
 
-    active_hosts = {window.Hosts[0] for window in active_windows}
-    for host in {window.Hosts[0] for window in window_states}:
-        host.Visibility = host in active_hosts
-    for window in window_states:
-        window.Visibility = window in active_windows
-        if window in active_windows and window.Base:
-            window.Base.Visibility = False
+
+def _show_wall_openings(wall, visible):
+    for opening in _hosted_objects(wall):
+        opening.Visibility = visible and opening.IfcType == "Window"
+        if opening.Base:
+            opening.Base.Visibility = False
+        for window in opening_fillings(opening):
+            window.Visibility = visible
+            if window.Base:
+                window.Base.Visibility = False
 
 
 def remove_phase_versions(phase):
     """Remove the native versions and generated geometry owned by a deleted phase."""
     from .drawing import hide_deleted_phase_elevation
-    from .phase_changes import previous_window, preview_solids
+    from .phase_changes import _is_opening_action, previous_window, preview_solids
 
     doc = phase.Document
-    versions = [obj for obj in phase_members(phase) if "LifecycleSource" in obj.PropertiesList]
+    versions = [obj for obj in phase_members(phase) if "LifecycleSource" in obj.PropertiesList
+                or getattr(obj, "LifecycleOpening", False) or getattr(obj, "RemovedWindow", None)
+                or getattr(obj, "FillsOpening", None)]
+    opening_sources = {obj for obj in versions if getattr(obj, "LifecycleOpening", False)}
+    versions.extend(obj for obj in doc.Objects if getattr(obj, "LifecycleSource", None) in opening_sources
+                    and obj not in versions)
+    removed_fillings = {window for obj in versions if getattr(obj, "IfcType", None) == OPENING_TYPE
+                        for window in opening_fillings(obj)}
+    filling_sources = removed_fillings | {obj for obj in versions if getattr(obj, "FillsOpening", None)}
+    versions.extend(obj for obj in doc.Objects if obj not in versions and
+                    (obj in removed_fillings or getattr(obj, "LifecycleSource", None) in filling_sources))
     windows = {obj for obj in versions if getattr(obj, "IfcType", None) == "Window"}
-    sources = {window.LifecycleSource for window in windows if can_version_window(window.LifecycleSource)}
+    sources = {window.LifecycleSource for window in windows
+               if can_version_window(getattr(window, "LifecycleSource", None))}
     comparisons = [obj for obj in doc.Objects if "ChangeWindow" in obj.PropertiesList]
-    owned = [obj for obj in comparisons if obj.TargetPhase == phase or obj.ChangeWindow in windows]
-    affected = [obj for obj in comparisons if obj not in owned and obj.PreviousWindow in windows]
+    owned = [obj for obj in comparisons if obj.TargetPhase == phase or obj.ChangeWindow in versions]
+    affected = [obj for obj in comparisons if obj not in owned
+                and (obj.PreviousWindow in windows or obj.BeforeWall in versions)]
     preview_hosts = {_original(result.ChangeWindow).Hosts[0] for result in owned
                      if result.Visibility and can_version_window(
                          getattr(result.ChangeWindow, "LifecycleSource", None))}
-    sources_to_show = {source for window in windows for source in (window.LifecycleSource,)
+    sources_to_show = {source for window in windows for source in (getattr(window, "LifecycleSource", None),)
                        if can_version_window(source) and (source.Hosts[0] in preview_hosts
                            or window.Visibility or any(host.Visibility for host in window.Hosts))}
 
-    sketches = {window.Base for window in windows
+    openings = {obj for obj in versions if getattr(obj, "IfcType", None) == OPENING_TYPE}
+    profiles = windows | openings
+    sketches = {window.Base for window in profiles
                 if window.Base and window.Base.isDerivedFrom("Sketcher::SketchObject")
-                and window.Base != getattr(window.LifecycleSource, "Base", None)
-                and all(parent in windows for parent in window.Base.InList)}
+                and window.Base != getattr(getattr(window, "LifecycleSource", None), "Base", None)
+                and all(parent in profiles for parent in window.Base.InList)}
+    hosts_to_restore = {_original(obj) for obj in versions if getattr(obj, "IfcType", None) in WALL_TYPES
+                        and obj.Visibility}
+    restores = []
+    for result in owned:
+        original = getattr(result.ChangeWindow, "RemovedWindow", None)
+        if original and result.PreviousWindow and result.AfterWall:
+            restores.extend((original, result.PreviousWindow, later) for later in _wall_versions(result.AfterWall)
+                            if _phase_order(later) > phase.LifecycleOrder)
     for result in owned:
         hide_deleted_phase_elevation(result)
         for solid in preview_solids(result):
@@ -139,7 +170,22 @@ def remove_phase_versions(phase):
 
     for source in sources:
         _refresh_retained_windows(source)
+    for original, previous, wall in restores:
+        if all(_original(window) != original for window in _hosted_objects(wall)):
+            retained = _retain_window(previous, wall)
+            _link_version(retained, original)
+            retained.addProperty("App::PropertyLinkHidden", "LifecyclePhase", "Lifecycle")
+            retained.LifecyclePhase = wall.LifecyclePhase
+            retained.setEditorMode("LifecyclePhase", 1)
+            retained.Visibility = wall.Visibility
     for result in affected:
+        if _is_opening_action(result.ChangeWindow) and result.AfterWall and result.TargetPhase:
+            before = preceding_wall(result.AfterWall, result.TargetPhase)
+            removed = getattr(result.ChangeWindow, "RemovedWindow", None)
+            result.BeforeWall = before
+            result.PreviousWindow = next((window for window in _hosted_objects(before)
+                                          if _original(window) == removed), None)
+            continue
         preceding = previous_window(result.ChangeWindow)
         result.PreviousWindow = preceding
         result.BeforeWall = preceding.Hosts[0] if preceding is not None else None
@@ -149,6 +195,10 @@ def remove_phase_versions(phase):
             previous = max(earlier, key=_phase_order)
             previous.Hosts[0].Visibility = True
             previous.Visibility = True
+    for original in hosts_to_restore:
+        previous = preceding_wall(original, phase)
+        previous.Visibility = True
+        _show_wall_openings(previous, True)
 
 
 def create_window_version(selected, phase):
@@ -182,45 +232,25 @@ def create_window_version(selected, phase):
         if getattr(original, "LifecyclePhase", None) == phase:
             _set_membership(doc, [original], None)
         original_wall = original.Hosts[0]
-        wall = next((state for state in _wall_versions(original_wall)
-                     if getattr(state, "LifecyclePhase", None) == phase and state != original_wall), None)
-        new_members = []
-        if wall is None:
-            wall = make_rectangular_wall(source)
-            wall.IfcType = original_wall.IfcType
-            _link_version(wall, original_wall)
-            new_members.append(wall)
-
-        hosted = {_original(window): window for window in _hosted_objects(wall)}
-        expected = source.gross
-        for item in _hosted_objects(original_wall):
-            in_phase = hosted.get(item)
-            baseline = _preceding_window(item, phase)
-            cutter_source = source_window if item == original else in_phase or baseline
-            cut = cutter_source.Proxy.getSubVolume(cutter_source, host=wall)
-            if not cut or cut.isNull():
-                raise ValueError(f"{cutter_source.Label} has no wall cutter.")
-            expected = expected.cut(cut)
-            if item == original:
-                window = _copy_window(source_window, wall, existing=in_phase)
-                version = window
-            elif in_phase is None:
-                version = _retain_window(baseline, wall)
-            else:
-                continue
-            if in_phase is None:
-                _link_version(version, item)
-                new_members.append(version)
-        _set_membership(doc, new_members, phase)
-        for version in new_members:
-            version.setEditorMode("LifecyclePhase", 1)
+        wall = ensure_wall_version(original_wall, phase, editable=source_window)
+        phase_window = next((item for item in _hosted_objects(wall) if _original(item) == original), None)
+        if phase_window is None:
+            raise ValueError("The window is absent from the selected wall phase.")
+        version = (_copy_window(source_window, wall, existing=phase_window)
+                   if getattr(phase_window, "LifecycleRetained", False) else phase_window)
         doc.recompute()
+        expected = source.gross
+        for item in _hosted_objects(wall):
+            cut = item.Proxy.getSubVolume(item, host=wall)
+            if not cut or cut.isNull():
+                raise ValueError(f"{item.Label} has no wall cutter.")
+            expected = expected.cut(cut)
         volumes, _, _ = compare_shapes(expected, model_shape(wall))
-        if not window.Shape.Solids or max(volumes.demolition_m3, volumes.infill_m3) > 1e-8:
+        if not version.Shape.Solids or max(volumes.demolition_m3, volumes.infill_m3) > 1e-8:
             raise ValueError("The native phase version could not reproduce the source window opening.")
-        ensure_phase_change(window)
+        ensure_phase_change(version)
         _refresh_retained_windows(original)
-        for later in window_versions(window)[1:]:
+        for later in window_versions(version)[1:]:
             if (_phase_order(later) > phase.LifecycleOrder
                     and not getattr(later, "LifecycleRetained", False) and phase_change_result(later)):
                 ensure_phase_change(later)
@@ -231,7 +261,7 @@ def create_window_version(selected, phase):
     except Exception:
         doc.abortTransaction()
         raise
-    return window
+    return version
 
 
 def _wall_versions(wall):
@@ -241,9 +271,54 @@ def _wall_versions(wall):
                         and getattr(obj, "IfcType", None) in WALL_TYPES and is_phase(obj.LifecyclePhase))]
 
 
+def preceding_wall(wall, phase):
+    return max((state for state in _wall_versions(wall) if _phase_order(state) < phase.LifecycleOrder),
+               key=_phase_order)
+
+
+def ensure_wall_version(wall, phase, *, editable=None):
+    """Prepare the host and its carried openings within the caller's transaction."""
+    original = _original(wall)
+    current = next((state for state in _wall_versions(original) if _phase_order(state) == phase.LifecycleOrder), None)
+    if current is not None:
+        return current
+    previous = preceding_wall(original, phase)
+    solid, frame, bounds, _ = _wall_geometry(previous)
+    new = make_rectangular_wall(SimpleNamespace(wall=previous, frame=frame, bounds=bounds))
+    new.IfcType = previous.IfcType
+    _link_version(new, original)
+    members = [new]
+    for source in _hosted_objects(previous):
+        if source.IfcType not in ("Window", OPENING_TYPE) or source.Hosts != [previous]:
+            raise ValueError(f"{source.Label} is not a supported single-host opening.")
+        original_object = _original(source)
+        if editable is not None and _original(editable) == original_object:
+            member = _copy_window(editable, new)
+        else:
+            member = _retain_window(source, new)
+        _link_version(member, original_object)
+        members.append(member)
+        for filling in opening_fillings(source):
+            carried = _retain_window(filling, None)
+            _set_filled_opening(carried, member)
+            _link_version(carried, _original(filling))
+            members.append(carried)
+    _set_membership(wall.Document, members, phase)
+    for obj in members:
+        obj.setEditorMode("LifecyclePhase", 1)
+    phase.addObject(new)
+    wall.Document.recompute()
+    difference, _, _ = compare_shapes(solid, model_shape(new))
+    if max(difference.demolition_m3, difference.infill_m3) > 1e-8:
+        raise ValueError("The new phase wall does not reproduce the preceding wall state.")
+    return new
+
+
 def wall_phase_versions(selected):
     """Return all states of the selected wall or of the selected window's host."""
-    if can_version_window(selected):
+    selected = getattr(selected, "FillsOpening", None) or selected
+    if (getattr(selected, "IfcType", None) in ("Window", OPENING_TYPE)
+            and len(getattr(selected, "Hosts", ())) == 1):
         selected = selected.Hosts[0]
     return _wall_versions(selected) if getattr(selected, "IfcType", None) in WALL_TYPES else []
 
@@ -357,7 +432,8 @@ def _retain_window(peer, host):
     retained = Arch.makeWindow()
     retained.IfcType = source.IfcType
     _set_retained_source(retained, source)
-    retained.Hosts = [host]
+    if host is not None:
+        retained.Hosts = [host]
     retained.addProperty("App::PropertyBool", "LifecycleRetained", "Lifecycle",
                          "Uses the preceding window in this wall state")
     retained.LifecycleRetained = True

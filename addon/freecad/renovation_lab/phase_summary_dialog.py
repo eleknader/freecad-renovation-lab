@@ -95,6 +95,8 @@ class PhaseSummaryDialog(QtWidgets.QDialog):
             report.demolition_m3, report.infill_m3, report.retained_m3))
         self.totals.setText(
             f"Demolition  {demolition} m³     Infill  {infill} m³     Retained  {retained} m³"
+            + (f"     Windows removed  {report.windows_removed}" if report.windows_removed else "")
+            + (f"     Windows installed  {report.windows_installed}" if report.windows_installed else "")
         )
         if has_unavailable:
             self.status.setText("Incomplete totals. Hover over the unavailable rows for details.")
@@ -108,10 +110,13 @@ class PhaseSummaryDialog(QtWidgets.QDialog):
             label = wall.wall.Label if wall.wall else "Unassigned openings"
             item = self._row(self.tree, label, wall.wall, numbers, wall.status, selected_name)
             for opening in wall.openings:
-                if opening.status or opening.demolition_m3 or opening.infill_m3:
+                if (opening.status or opening.demolition_m3 or opening.infill_m3
+                        or getattr(opening.window, "RemovedWindow", None)
+                        or getattr(opening.window, "FillsOpening", None)):
                     result = opening.result
                     target = result if result is not None and result.ViewObject.ShowInTree else opening.window
-                    self._row(item, target.Label, target,
+                    label = f"Install {target.Label}" if getattr(opening.window, "FillsOpening", None) else target.Label
+                    self._row(item, label, target,
                               (_format_m3(opening.demolition_m3), _format_m3(opening.infill_m3)),
                               opening.status, selected_name)
             item.setExpanded(True)

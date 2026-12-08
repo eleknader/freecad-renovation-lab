@@ -11,6 +11,7 @@ RELOAD_COMMAND = "RenovationLab_ReloadCode"
 LIFECYCLE_COMMANDS = (
     "RenovationLab_CreatePhase", "RenovationLab_PhaseProperties", "RenovationLab_AssignObjectsToPhase",
     "RenovationLab_CreateWindowVersion", "RenovationLab_SetActivePhase", "RenovationLab_MoveWallHistory",
+    "RenovationLab_AddOpeningInPhase", "RenovationLab_FitWindowInPhase", "RenovationLab_RemoveWindowInPhase",
     "RenovationLab_ShowPhaseSummary", "RenovationLab_ShowPhaseChanges", "RenovationLab_ExportPhase",
 )
 if DEVELOPMENT:
@@ -75,6 +76,9 @@ Gui.addCommand("RenovationLab_AssignObjectsToPhase", CommandBinding("AssignObjec
 Gui.addCommand("RenovationLab_CreateWindowVersion", CommandBinding("CreateWindowVersion"))
 Gui.addCommand("RenovationLab_SetActivePhase", CommandBinding("SetActivePhase"))
 Gui.addCommand("RenovationLab_MoveWallHistory", CommandBinding("MoveWallHistory"))
+Gui.addCommand("RenovationLab_AddOpeningInPhase", CommandBinding("AddOpeningInPhase"))
+Gui.addCommand("RenovationLab_FitWindowInPhase", CommandBinding("FitWindowInPhase"))
+Gui.addCommand("RenovationLab_RemoveWindowInPhase", CommandBinding("RemoveWindowInPhase"))
 Gui.addCommand("RenovationLab_ShowPhaseSummary", CommandBinding("ShowPhaseSummary"))
 Gui.addCommand("RenovationLab_ShowPhaseChanges", CommandBinding("ShowPhaseChanges"))
 Gui.addCommand("RenovationLab_CreateChangeDrawing", CommandBinding("CreateChangeDrawing"))

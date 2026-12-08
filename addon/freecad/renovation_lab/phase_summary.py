@@ -7,7 +7,7 @@ import Part
 
 from .geometry import WALL_TYPES, model_shape
 from .lifecycle import is_phase, phase_members, phases
-from .phase_changes import _has_comparison_inputs, phase_change_result
+from .phase_changes import _has_comparison_inputs, _is_opening_action, phase_change_result
 from .window_version import version_for_phase, wall_phase_versions
 
 
@@ -36,6 +36,8 @@ class PhaseSummary:
     demolition_m3: float
     infill_m3: float
     retained_m3: float
+    windows_removed: int = 0
+    windows_installed: int = 0
 
 
 def _opening_quantity(window, phase, before, wall):
@@ -84,10 +86,17 @@ def phase_summary(phase):
         raise ValueError("Select a phase under Lifecycle Phases.")
     preceding = max((item for item in phases(phase.Document) if item.LifecycleOrder < phase.LifecycleOrder),
                     key=lambda item: item.LifecycleOrder, default=None)
-    members = [obj for obj in phase_members(phase) if getattr(obj, "LifecycleSource", None)]
-    by_wall = {obj: [] for obj in members if getattr(obj, "IfcType", None) in WALL_TYPES}
+    members = phase_members(phase)
+    by_wall = {obj: [] for obj in members if getattr(obj, "IfcType", None) in WALL_TYPES
+               and getattr(obj, "LifecycleSource", None)}
     for window in members:
-        if getattr(window, "IfcType", None) != "Window" or getattr(window, "LifecycleRetained", False):
+        if _is_opening_action(window):
+            result = phase_change_result(window)
+            host = result.AfterWall if result else None
+            by_wall.setdefault(host if host in by_wall else None, []).append(window)
+            continue
+        if (getattr(window, "IfcType", None) != "Window" or getattr(window, "LifecycleRetained", False)
+                or not getattr(window, "LifecycleSource", None)):
             continue
         hosts = window.Hosts
         wall = hosts[0] if len(hosts) == 1 and hosts[0] in by_wall else None
@@ -95,4 +104,6 @@ def phase_summary(phase):
 
     walls = tuple(_wall_quantity(wall, windows, phase, preceding) for wall, windows in by_wall.items())
     return PhaseSummary(walls, fsum(row.demolition_m3 for row in walls),
-                        fsum(row.infill_m3 for row in walls), fsum(row.retained_m3 for row in walls))
+                        fsum(row.infill_m3 for row in walls), fsum(row.retained_m3 for row in walls),
+                        sum(bool(getattr(obj, "RemovedWindow", None)) for obj in members),
+                        sum(bool(getattr(obj, "FillsOpening", None)) and _is_opening_action(obj) for obj in members))

@@ -9,7 +9,7 @@ import Part
 from .geometry import WALL_TYPES, compare_shapes, model_shape
 from .lifecycle import is_phase, phase_members
 from .opening import _hosted_objects, _placed, _wall_frame
-from .window_version import _original, _phase_order, window_versions
+from .window_version import _original, _phase_order, _show_wall_openings, window_versions
 
 
 HATCH_SPACING = 150
@@ -43,10 +43,17 @@ def change_window(selected):
     if is_phase(selected):
         candidates = phase_members(selected)
     elif getattr(selected, "IfcType", None) in WALL_TYPES:
-        candidates = [obj for obj in selected.InList if getattr(obj, "Hosts", []) == [selected]]
+        candidates = _hosted_objects(selected)
+        candidates.extend(obj.ChangeWindow for obj in selected.InList if getattr(obj, "AfterWall", None) == selected
+                          and getattr(getattr(obj, "ChangeWindow", None), "RemovedWindow", None))
     else:
         candidates = [selected]
-    windows = [window for window in candidates if previous_window(window) is not None]
+    windows = []
+    for window in candidates:
+        result = phase_change_result(window) if window is not None else None
+        if previous_window(window) is not None or (_is_opening_action(window) and result
+                and (result.DemolitionVolume.Value or result.InfillVolume.Value)):
+            windows.append(window)
     return windows[0] if len(windows) == 1 else None
 
 
@@ -57,7 +64,15 @@ def phase_change_result(window):
 def _has_comparison_inputs(result):
     before, after = result.PreviousWindow, result.ChangeWindow
     phase = result.TargetPhase
-    return bool(before and after and before.Base and after.Base
+    if _is_opening_action(after):
+        if not (result.BeforeWall and result.AfterWall and is_phase(phase) and after.LifecyclePhase == phase):
+            return False
+        if getattr(after, "RemovedWindow", None):
+            return bool(before and before.Hosts == [result.BeforeWall] and (before.Base or before.CloneOf))
+        if after_opening := getattr(after, "FillsOpening", None):
+            return bool(after.Base and after_opening.Hosts == [result.AfterWall])
+        return bool(after.Base and after.Hosts == [result.AfterWall])
+    return bool(before and after and (before.Base or before.CloneOf) and after.Base
                 and result.BeforeWall and result.AfterWall and is_phase(phase)
                 and getattr(after, "LifecyclePhase", None) == phase
                 and before.Hosts == [result.BeforeWall] and after.Hosts == [result.AfterWall])
@@ -157,25 +172,35 @@ class PhaseChangeGeometry:
             QtCore.QTimer.singleShot(0, lambda: _restore_preview(doc_name, name))
 
 
+def _action_cut(result, demolition):
+    target = result.ChangeWindow
+    if getattr(target, "FillsOpening", None):
+        return None
+    if getattr(target, "RemovedWindow", None) and (demolition or target.RetainedOpening):
+        return None
+    window = target if demolition else result.PreviousWindow
+    host = result.AfterWall if demolition else result.BeforeWall
+    return window.Proxy.getSubVolume(window, host=host) if window else None
+
+
+def _work_owner(result):
+    target = result.ChangeWindow
+    return _original(getattr(target, "RemovedWindow", None) or target).Name, target.Name
+
+
 def _opening_work(result, difference, *, demolition):
     """Attribute wall work to its openings, assigning shared regions only once."""
     if not difference.Solids:
         return difference
-    after_window = result.ChangeWindow
-    window = after_window if demolition else result.PreviousWindow
-    host = result.AfterWall if demolition else result.BeforeWall
-    cut = window.Proxy.getSubVolume(window, host=host)
+    cut = _action_cut(result, demolition)
     if not cut or cut.isNull():
         return Part.Shape()
     work = difference.common(cut)
-    owner = _original(after_window).Name
-    for peer in _hosted_objects(result.AfterWall):
-        if _original(peer).Name >= owner:
-            continue
-        preceding = previous_window(peer)
-        if preceding is not None:
-            peer_window = peer if demolition else preceding
-            peer_cut = peer_window.Proxy.getSubVolume(peer_window, host=host)
+    owner = _work_owner(result)
+    for peer in result.AfterWall.InList:
+        if (getattr(peer, "AfterWall", None) == result.AfterWall and getattr(peer, "TargetPhase", None) == result.TargetPhase
+                and _has_comparison_inputs(peer) and _work_owner(peer) < owner):
+            peer_cut = _action_cut(peer, demolition)
             if peer_cut and not peer_cut.isNull():
                 work = work.cut(peer_cut)
     return work
@@ -351,6 +376,11 @@ def _attach_change_to_window(result, window):
 
 def ensure_phase_change(window):
     """Keep one wall comparison linked to the preceding window state."""
+    if _is_opening_action(window):
+        result = phase_change_result(window)
+        if result is None:
+            raise ValueError("The opening action has no wall comparison.")
+        return result
     preceding = previous_window(window)
     if preceding is None:
         raise ValueError("Select a window version with a preceding wall state.")
@@ -385,8 +415,27 @@ def ensure_phase_change(window):
     return result
 
 
+def _is_opening_action(obj):
+    return bool(getattr(obj, "RemovedWindow", None) or
+                (getattr(obj, "FillsOpening", None) and not getattr(obj, "LifecycleRetained", False)) or
+                (getattr(obj, "LifecycleOpening", False) and not getattr(obj, "FormerFilling", None)))
+
+
+def ensure_opening_action(target, phase, before, after, previous=None):
+    result = _add_result(target)
+    _add_comparison_status(result)
+    result.TargetPhase, result.BeforeWall, result.AfterWall = phase, before, after
+    result.PreviousWindow = previous
+    _attach_change_to_window(result, target)
+    _label_change_result(result)
+    _ensure_preview_view(result)
+    _ensure_solids(result)
+    return result
+
+
 def phase_windows(phase):
-    return [member for member in phase_members(phase) if previous_window(member) is not None]
+    return [member for member in phase_members(phase)
+            if _is_opening_action(member) or previous_window(member) is not None]
 
 
 class PhaseChangeSolid:
@@ -418,7 +467,9 @@ def _label_change_result(result):
     window = result.ChangeWindow
     phase = result.TargetPhase
     original = getattr(window, "LifecycleSource", None)
-    if original and phase:
+    if _is_opening_action(window) and phase:
+        result.Label = f"{window.Label} - {phase.Label}"
+    elif original and phase:
         label = f"{original.Label} opening change - {phase.Label}"
         if result.Label != label:
             result.Label = label
@@ -483,8 +534,7 @@ def _set_preview_visibility(result, visible, *, roles=None, restore_bim=False):
                     _set_solid_visibility(solid, index == 0)
         if restore_bim and not active and _has_comparison_inputs(result) and _phase_visible(result):
             result.AfterWall.Visibility = True
-            for window in _hosted_objects(result.AfterWall):
-                window.Visibility = True
+            _show_wall_openings(result.AfterWall, True)
 
 
 def _queue_preview(result, *, from_double_click=False, solid=None):

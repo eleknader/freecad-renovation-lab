@@ -100,17 +100,24 @@ def _refresh_phase_members(phase, members):
             label = f"{source.Label} - {phase.Label}"
             if obj.Label != label:
                 obj.Label = label
-    windows = {obj: obj.Hosts[0] for obj in members if getattr(obj, "LifecycleSource", None)
-               and getattr(obj, "IfcType", None) == "Window" and len(getattr(obj, "Hosts", [])) == 1}
+    windows = {obj: obj.Hosts[0] for obj in members
+               if (getattr(obj, "LifecycleSource", None) or getattr(obj, "LifecycleOpening", False))
+               and getattr(obj, "IfcType", None) in ("Window", "Opening Element")
+               and len(getattr(obj, "Hosts", [])) == 1}
     hosts = [host for host in dict.fromkeys(windows.values()) if host in member_set
              and getattr(host, "LifecycleSource", None) and _can_group_host(host, phase)]
     for host in hosts:
         _switch_to_hidden_phase_link(host, phase)
-    group = [*phase.Group, *(host for host in hosts if host not in phase.Group)]
+    removals = [obj for obj in members if getattr(obj, "RemovedWindow", None)]
+    for removal in removals:
+        _switch_to_hidden_phase_link(removal, phase)
+    group = [*phase.Group, *(obj for obj in (*hosts, *removals) if obj not in phase.Group)]
     if phase.Group != group:
         phase.Group = group
 
     hosted = {window for window, host in windows.items() if host in phase.Group}
+    hosted.update(obj for obj in members if getattr(obj, "FillsOpening", None) in windows
+                  and windows[obj.FillsOpening] in phase.Group)
     for window in hosted:
         _switch_to_hidden_phase_link(window, phase)
     indirect = [obj for obj in members if obj not in phase.Group and obj not in hosted]
@@ -251,7 +258,8 @@ def assign_phase(doc, objects, phase):
         raise ValueError("Select a phase from this document.")
     if not objects or any(obj.Document != doc or not is_bim_element(obj) for obj in objects):
         raise ValueError("Select native BIM elements in this document.")
-    if any(getattr(obj, "LifecycleSource", None) for obj in objects):
+    if any(getattr(obj, "LifecycleSource", None) or getattr(obj, "FillsOpening", None)
+           or getattr(obj, "LifecycleOpening", False) for obj in objects):
         raise ValueError("A phase version belongs to the phase in which it was created.")
     doc.openTransaction("Assign Lifecycle Phase")
     try:
@@ -269,8 +277,9 @@ def _set_membership(doc, objects, phase):
             if "LifecyclePhase" not in obj.PropertiesList:
                 if phase is None:
                     continue
-                link_type = ("App::PropertyLinkHidden" if getattr(obj, "LifecycleSource", None)
-                             else "App::PropertyLink")
+                generated = (getattr(obj, "LifecycleSource", None) or getattr(obj, "LifecycleOpening", False)
+                             or getattr(obj, "RemovedWindow", None) or getattr(obj, "FillsOpening", None))
+                link_type = "App::PropertyLinkHidden" if generated else "App::PropertyLink"
                 obj.addProperty(link_type, "LifecyclePhase", "Lifecycle", PHASE_LINK_DESCRIPTION)
             if obj.LifecyclePhase != phase:
                 obj.LifecyclePhase = phase

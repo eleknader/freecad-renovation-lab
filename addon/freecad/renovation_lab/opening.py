@@ -61,6 +61,20 @@ def _hosted_objects(wall):
     return [obj for obj in wall.InList if wall in getattr(obj, "Hosts", [])]
 
 
+def opening_fillings(opening):
+    return [obj for obj in opening.InList if getattr(obj, "FillsOpening", None) == opening]
+
+
+def _set_filled_opening(window, opening):
+    _property(window, "Link", "FillsOpening", opening)
+    window.setEditorMode("FillsOpening", 1)
+    if "Group" not in opening.PropertiesList:
+        opening.addProperty("App::PropertyLinkListHidden", "Group", "Lifecycle",
+                            "Objects displayed under this opening")
+        opening.setEditorMode("Group", 2)
+    opening.Group = [*opening.Group, window]
+
+
 def _single_opening(wall):
     hosted = _hosted_objects(wall)
     if len(hosted) == 1 and getattr(hosted[0], "IfcType", "") in OPENING_TYPES:
@@ -97,16 +111,12 @@ def resolve(selected, *, allow_other_windows=False):
     if kind not in OPENING_TYPES or len(getattr(selected, "Hosts", [])) != 1:
         raise ValueError("Select one BIM opening or window hosted by one wall.")
     wall, = selected.Hosts
-    if (getattr(wall, "IfcType", "") not in WALL_TYPES
-            or wall.Additions or wall.Subtractions or wall.MakeBlocks or wall.CloneOf
-            or getattr(wall.Material, "Materials", [])
-            or (wall.Placement.Rotation.multVec(App.Vector(0, 0, 1)) - App.Vector(0, 0, 1)).Length > TOLERANCE
-            or not wall.getGlobalPlacement().isSame(wall.Placement)):
-        raise ValueError("Select a straight, vertical BIM wall with a single material layer.")
+    _validate_wall(wall)
     others = tuple(obj for obj in _hosted_objects(wall) if obj != selected)
     if others and not (allow_other_windows and kind == "Window"):
         raise ValueError("Modify Opening supports a single cut in the source wall.")
-    if any(getattr(obj, "IfcType", None) != "Window" or obj.Hosts != [wall]
+    if any((obj.IfcType != "Window" and (obj.IfcType != OPENING_TYPE or not
+               getattr(getattr(obj, "CloneOf", None) or obj, "LifecycleOpening", False))) or obj.Hosts != [wall]
            or getattr(obj, "FillsOpening", None) or getattr(obj, "Subvolume", None)
            or (getattr(obj, "CloneOf", None) and not getattr(obj, "LifecycleRetained", False))
            or not callable(getattr(getattr(obj, "Proxy", None), "getSubVolume", None))
@@ -118,8 +128,7 @@ def resolve(selected, *, allow_other_windows=False):
     if opening:
         operation = operation or next((obj for obj in opening.InList
                                        if getattr(obj, "OriginalOpening", None) == opening), None)
-        fillings = [obj for obj in opening.InList
-                    if getattr(obj, "FillsOpening", None) == opening]
+        fillings = opening_fillings(opening)
         if len(fillings) > 1:
             raise ValueError("The opening has more than one filling.")
         window = next(iter(fillings), None)
@@ -127,14 +136,19 @@ def resolve(selected, *, allow_other_windows=False):
     return _source_geometry(wall, selected, opening, window, operation, other_windows=others)
 
 
+def _validate_wall(wall):
+    if (getattr(wall, "IfcType", "") not in WALL_TYPES
+            or wall.Additions or wall.Subtractions or wall.MakeBlocks or wall.CloneOf
+            or getattr(wall.Material, "Materials", [])
+            or (wall.Placement.Rotation.multVec(App.Vector(0, 0, 1)) - App.Vector(0, 0, 1)).Length > TOLERANCE
+            or not wall.getGlobalPlacement().isSame(wall.Placement)):
+        raise ValueError("Select a straight, vertical BIM wall with a single material layer.")
+
+
 def _source_geometry(wall, cutter, opening, window, operation=None, *, other_windows=()):
     """Resolve the same through-opening geometry for either hosting convention."""
-    solid = model_shape(wall)
-    frame = _wall_frame(wall)
+    solid, frame, bounds, gross = _wall_geometry(wall)
     inverse = frame.inverse()
-    bounds = _placed(solid, inverse).BoundBox
-    gross = _placed(Part.makeBox(bounds.XLength, bounds.YLength, bounds.ZLength,
-                                App.Vector(bounds.XMin, bounds.YMin, bounds.ZMin)), frame)
     cut = cutter.Proxy.getSubVolume(cutter, host=wall)
     if not cut or cut.isNull():
         raise ValueError("The selected object has no wall cutter.")
@@ -151,6 +165,15 @@ def _source_geometry(wall, cutter, opening, window, operation=None, *, other_win
         raise ValueError("The wall must reproduce the selected rectangular through-opening and all other cuts.")
     return Source(wall, opening, window, operation, frame, bounds, original, solid, gross, cut,
                   other_windows)
+
+
+def _wall_geometry(wall):
+    solid = model_shape(wall)
+    frame = _wall_frame(wall)
+    bounds = _placed(solid, frame.inverse()).BoundBox
+    gross = _placed(Part.makeBox(bounds.XLength, bounds.YLength, bounds.ZLength,
+                                App.Vector(bounds.XMin, bounds.YMin, bounds.ZMin)), frame)
+    return solid, frame, bounds, gross
 
 
 def _wall_frame(wall):

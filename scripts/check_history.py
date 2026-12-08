@@ -668,6 +668,164 @@ def check_phase_summary():
     print("PHASE_SUMMARY_CHECK_OK")
 
 
+def check_phase_openings():
+    import Arch
+    import ifcopenshell
+    from ArchWindowPresets import makeWindowPreset
+    from freecad.renovation_lab.phase_openings import add_opening, remove_window
+
+    doc = App.newDocument("PhaseOpenings")
+    doc.UndoMode = 1
+    try:
+        wall = Arch.makeWall(length=5000, width=200, height=3000, align="Center")
+        placement = App.Placement(App.Vector(-1500, -100, 800), App.Rotation(App.Vector(1, 0, 0), 90))
+        window = makeWindowPreset("Fixed", 1000, 1000, 50, 50, 10, 50, 50, 0, 0, placement)
+        window.Hosts = [wall]
+        doc.recompute()
+        phase = create_phase(doc, "Window renovation", "1980")
+        removed = remove_window(window, phase, keep_opening=True)
+        check_close(phase_summary(phase).infill_m3, 0)
+        assert phase_summary(phase).windows_removed == 1
+        assert removed.RetainedOpening.IfcType == "Opening Element" and window.Hosts == [wall]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Phase.ifc"
+            export_window_phase(wall, None, path)
+            original_id = ifcopenshell.open(str(path)).by_type("IfcOpeningElement")[0].GlobalId
+            export_window_phase(wall, phase, path)
+            model = ifcopenshell.open(str(path))
+            opening, = model.by_type("IfcOpeningElement")
+            assert opening.GlobalId == original_id and not model.by_type("IfcRelFillsElement")
+
+            doc.undo()
+            doc.recompute()
+            assert not phase_summary(phase).windows_removed
+            removed = remove_window(window, phase, keep_opening=False)
+            check_close(phase_summary(phase).infill_m3, 0.200)
+            opening = add_opening(wall, phase, width=1200, height=1000, left=3000, sill=800)
+            new_wall, = opening.Hosts
+            report = phase_summary(phase)
+            assert not any(row.status for row in report.walls) and report.windows_removed == 1
+            check_close(report.demolition_m3, 0.240)
+            check_close(report.infill_m3, 0.200)
+            check_close(model_shape(wall).Volume / 1e9, 2.8)
+            export_window_phase(wall, phase, path)
+            native_import_check(path, 2.76)
+            model = ifcopenshell.open(str(path))
+            assert len(model.by_type("IfcRelVoidsElement")) == 1 and not model.by_type("IfcWindow")
+
+        App.setActiveDocument(doc.Name)
+        later = create_phase(doc, "Later opening", "2000")
+        another = add_opening(wall, later, width=1000, height=1000, left=2000, sill=800)
+        check_close(phase_summary(later).demolition_m3, 0.200)
+        check_close(model_shape(another.Hosts[0]).Volume / 1e9, 2.56)
+        show_window_phase(doc, None)
+        assert window.Visibility and wall.Visibility and not new_wall.Visibility
+        show_window_phase(doc, phase)
+        assert new_wall.Visibility and not window.Visibility and not wall.Visibility
+
+        phase_name = phase.Name
+        doc.openTransaction("Delete earlier opening phase")
+        doc.removeObject(phase_name)
+        doc.recompute()
+        doc.commitTransaction()
+        check_close(model_shape(another.Hosts[0]).Volume / 1e9, 2.6)
+        check_close(phase_summary(later).demolition_m3, 0.200)
+        doc.undo()
+        doc.recompute()
+        check_close(model_shape(another.Hosts[0]).Volume / 1e9, 2.56)
+        assert phase_summary(doc.getObject(phase_name)).windows_removed == 1
+    finally:
+        App.closeDocument(doc.Name)
+    print("PHASE_OPENINGS_CHECK_OK")
+
+
+def check_window_fitting():
+    import Arch
+    import ifcopenshell
+    import ifcopenshell.util.element
+
+    from freecad.renovation_lab.opening import _hosted_objects, opening_fillings
+    from freecad.renovation_lab.phase_openings import add_opening, fit_window, fitting_phases
+
+    doc = App.newDocument("WindowFitting")
+    doc.UndoMode = 1
+    try:
+        wall = Arch.makeWall(length=5000, width=200, height=3000, align="Center")
+        wall.Placement = App.Placement(App.Vector(2500, 1000, 200), App.Rotation(App.Vector(0, 0, 1), 32))
+        doc.recompute()
+        early = create_phase(doc, "First aperture", "1980")
+        later = create_phase(doc, "Fit first aperture and add another", "2000")
+        followup = create_phase(doc, "Further work", "2005")
+        first = add_opening(wall, early, name="Opening 1", width=1200, height=1000, left=1000, sill=800)
+        fitted = fit_window(first, later)
+        fitted_name = fitted.Name
+        assert fitted.IfcType == "Window" and not fitted.Hosts
+        assert fitted.FillsOpening.LifecycleSource == first and not opening_fillings(first)
+        assert fitted in fitted.FillsOpening.Group
+        assert not fitting_phases(first)
+        check_close(phase_summary(later).demolition_m3, 0)
+        assert phase_summary(later).windows_installed == 1
+
+        doc.undo()
+        doc.recompute()
+        assert doc.getObject(fitted_name) is None and not phase_summary(later).windows_installed
+        doc.redo()
+        doc.recompute()
+        fitted = doc.getObject(fitted_name)
+        second = add_opening(wall, later, name="Opening 2", width=1200, height=1000, left=3200, sill=800)
+        assert fitted.FillsOpening.Hosts == second.Hosts and not opening_fillings(second)
+        report = phase_summary(later)
+        assert report.windows_installed == 1 and len(report.walls) == 1 and not report.walls[0].status
+        check_close(report.demolition_m3, 0.240)
+        check_close(report.infill_m3, 0)
+        show_window_phase(doc, early)
+        assert not fitted.Visibility
+        show_window_phase(doc, later)
+        assert fitted.Visibility
+
+        third = add_opening(wall, followup, width=450, height=500, left=2500, sill=800)
+        apertures = _hosted_objects(third.Hosts[0])
+        carried_aperture, = [item for item in apertures if getattr(item, "LifecycleSource", None) == first]
+        carried_window, = opening_fillings(carried_aperture)
+        assert carried_window.CloneOf == fitted and carried_window.Visibility and not fitted.Visibility
+        assert phase_summary(followup).windows_installed == 0
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Phase.ifc"
+            export_window_phase(fitted, early, path)
+            model = ifcopenshell.open(str(path))
+            first_aperture, = model.by_type("IfcOpeningElement")
+            assert not model.by_type("IfcRelFillsElement")
+            window_id = None
+            for phase, opening_count, status in ((later, 2, "NEW"), (followup, 3, "EXISTING")):
+                export_window_phase(fitted, phase, path)
+                snapshot = ifcopenshell.open(str(path))
+                assert len(snapshot.by_type("IfcRelVoidsElement")) == opening_count
+                relation, = snapshot.by_type("IfcRelFillsElement")
+                assert relation.RelatingOpeningElement.GlobalId == first_aperture.GlobalId
+                window = relation.RelatedBuildingElement
+                assert ifcopenshell.util.element.get_pset(window, "Pset_WindowCommon", "Status") == [status]
+                check_close(window.OverallWidth, 1.2)
+                check_close(window.OverallHeight, 1.0)
+                assert window_id in (None, window.GlobalId)
+                window_id = window.GlobalId
+
+        phase_name, carried_name = later.Name, carried_window.Name
+        doc.openTransaction("Delete window installation phase")
+        doc.removeObject(phase_name)
+        doc.recompute()
+        doc.commitTransaction()
+        assert doc.getObject(fitted_name) is None and doc.getObject(carried_name) is None
+        assert not opening_fillings(first) and not opening_fillings(carried_aperture)
+        doc.undo()
+        doc.recompute()
+        assert opening_fillings(carried_aperture) == [doc.getObject(carried_name)]
+        assert phase_summary(doc.getObject(phase_name)).windows_installed == 1
+    finally:
+        App.closeDocument(doc.Name)
+    print("FIT_WINDOW_CHECK_OK")
+
+
 def main():
     qt_application = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     reference = App.openDocument(os.environ["RENOVATION_REFERENCE_MODEL"])
@@ -739,6 +897,8 @@ def main():
     check_phase_change_drawing()
     check_full_host_exchange()
     check_phase_summary()
+    check_phase_openings()
+    check_window_fitting()
     qt_application.processEvents()
     print("OPENING_HISTORY_CHECK_OK")
 

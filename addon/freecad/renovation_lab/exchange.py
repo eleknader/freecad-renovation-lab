@@ -8,7 +8,8 @@ from uuid import UUID, uuid5
 import FreeCAD as App
 
 from .geometry import compare_shapes, model_shape
-from .opening import _hosted_objects, _placed, evaluate, output, resolve
+from .opening import (OPENING_TYPE, _hosted_objects, _placed, _validate_wall, _wall_geometry,
+                      evaluate, opening_fillings, output, resolve)
 
 
 @dataclass(frozen=True)
@@ -63,7 +64,7 @@ def export_history_phase(phase, path):
 
 def export_window_phase(selected, phase, path):
     """Export the complete host selected through a lifecycle window or wall."""
-    from .window_version import _original, version_for_phase, wall_phase_versions
+    from .window_version import _original, _phase_order, version_for_phase, wall_phase_versions
 
     states = wall_phase_versions(selected)
     if len(states) < 2:
@@ -73,17 +74,30 @@ def export_window_phase(selected, phase, path):
         raise ValueError("This wall is absent from the selected phase.")
     wall.Document.recompute()
     original_wall = states[0]
-    windows = sorted(_hosted_objects(wall), key=lambda window: _original(window).Name)
-    originals = _hosted_objects(original_wall)
-    if len(windows) != len(originals) or {_original(window) for window in windows} != set(originals):
+    order = phase.LifecycleOrder if phase else 0
+    removed = {obj.RemovedWindow for obj in wall.Document.Objects
+               if getattr(obj, "RemovedWindow", None) and _phase_order(obj) <= order}
+    hosted = sorted(_hosted_objects(wall), key=lambda obj: _original(obj).Name)
+    windows = [window for window in hosted if window.IfcType == "Window"]
+    originals = {window for window in _hosted_objects(original_wall) if window.IfcType == "Window"} - removed
+    if len(windows) != len(originals) or {_original(window) for window in windows} != originals:
         raise ValueError("The selected wall state is missing one or more window versions.")
-    if not windows:
-        raise ValueError("The selected wall has no native hosted windows.")
-
-    source = resolve(windows[0], allow_other_windows=True)
+    _validate_wall(wall)
+    solid, frame, bounds, gross = _wall_geometry(wall)
+    source = SimpleNamespace(wall=wall, frame=frame, bounds=bounds, gross=gross)
     namespace = UUID(wall.Document.Uid)
     ids = _wall_snapshot_ids(original_wall, namespace)
-    openings = [_window_opening(window, source, phase, namespace) for window in windows]
+    openings = []
+    reconstructed = gross
+    for filling in hosted:
+        if filling.IfcType not in ("Window", OPENING_TYPE) or filling.Hosts != [wall]:
+            raise ValueError("The wall contains an unsupported hosted object for IFC export.")
+        aperture = _window_opening(filling, source, phase, namespace)
+        openings.append(aperture)
+        reconstructed = reconstructed.cut(aperture.cut)
+    difference, _, _ = compare_shapes(solid, reconstructed)
+    if max(difference.demolition_m3, difference.infill_m3) > 1e-8:
+        raise ValueError("The rectangular IFC representation does not match the selected wall state.")
     phase_name = phase.Label if phase else "Original"
     _write_snapshot(ids, phase_name, source.frame, wall, openings, path)
 
@@ -95,7 +109,7 @@ def _window_opening(window, source, phase, namespace):
     physical = window.CloneOf if getattr(window, "LifecycleRetained", False) else window
     if physical is None:
         raise ValueError(f"{window.Label} has no retained window to export.")
-    cutter = source.cut if window == source.window else window.Proxy.getSubVolume(window, host=source.wall)
+    cutter = window.Proxy.getSubVolume(window, host=source.wall)
     if not cutter or cutter.isNull():
         raise ValueError(f"{window.Label} has no wall cutter to export.")
     cut = source.gross.common(cutter)
@@ -106,6 +120,20 @@ def _window_opening(window, source, phase, namespace):
             or not isclose(bounds.XLength * bounds.YLength * bounds.ZLength, cut.Volume,
                            rel_tol=1e-8, abs_tol=0.1)):
         raise ValueError(f"{window.Label} requires a rectangular through-opening for IFC export.")
+    if window.IfcType == OPENING_TYPE:
+        former = getattr(original, "FormerFilling", None)
+        identity = (f"IFC snapshot: opening of {former.Name}" if former
+                    else f"IFC snapshot: empty opening {original.Name}")
+        status = "NEW" if phase and not former and getattr(original, "LifecyclePhase", None) == phase else "EXISTING"
+        fillings = opening_fillings(window)
+        if len(fillings) > 1:
+            raise ValueError(f"{window.Label} has more than one filling.")
+        filling = next(iter(fillings), None)
+        filling_source = _original(filling) if filling else None
+        filling_id = _object_id(filling_source, namespace) if filling_source else ""
+        installed = phase and getattr(filling_source, "LifecyclePhase", None) == phase
+        return _OpeningSnapshot(original.Label, uuid5(namespace, identity).hex, cut, status,
+                                filling, filling_id, "NEW" if installed else "EXISTING")
     new = phase and physical != original and getattr(physical, "LifecyclePhase", None) == phase
     return _OpeningSnapshot(
         f"{original.Label} opening", uuid5(namespace, f"IFC snapshot: opening of {original.Name}").hex,
