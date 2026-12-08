@@ -6,12 +6,12 @@ Renovation Lab is a Python add-on for planning, documenting and measuring renova
 
 1. Copy or link [`addon/`](addon/) into FreeCAD's active user `Mod` directory as `RenovationLab`. Restart FreeCAD and activate **BIM**. The prototype was tested with FreeCAD 26.3.0.
 2. Open the example and choose **Manage → Lifecycle → Set Active Phase…**. Switch between **Original** and **Window change**. [Wall with one window.FCStd](examples/Wall%20with%20one%20window.FCStd)
-3. In the **Window change** phase, expand **Wall - Window change → Window - Window change**. Double-click the window's opening change to show **0.080 m³ of demolition** in red and **0.040 m³ of infill** in green. The example also includes the original elevation and a TechDraw change drawing.
+3. Select **Window change** in the model tree and choose **Manage → Lifecycle → Phase Summary…**. The report shows **0.080 m³ of demolition** and **0.040 m³ of infill**. Double-click the opening row in the report to select its source in the model tree. Double-click the source in the model tree to show the change in 3D. The example also includes the original elevation and a TechDraw change drawing.
 
 ## Current scope
 
 - **Model in BIM.** Create named phases and edit hosted windows using their native properties. Windows in the same straight, single-layer wall share one wall version per phase. Move the wall and its hosted windows across all versions in one Undo step.
-- **Inspect and document the work.** Toggle demolition and infill under each changed window. Read its quantities and use the opening changes as sources when creating views on a TechDraw sheet.
+- **Inspect and document the work.** Open a phase summary to see wall quantities and jump to each opening change. Toggle demolition and infill in 3D and use opening changes as sources for TechDraw views.
 - **Exchange a wall phase.** Export one lifecycle wall with all its hosted openings and windows as IFC4.3. The wall, openings and retained windows keep their identities across snapshots. Replacement windows receive separate identities.
 
 [Lifecycle workflow and roadmap](docs/lifecycle-workflow.md)

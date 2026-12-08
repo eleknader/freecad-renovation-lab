@@ -29,6 +29,14 @@ Lifecycle Phases → Window change → Wall - Window change → Window - Window 
 
 Undo and Redo update the opening, change quantities and previews. Deleting a phase removes its generated geometry and hides its generated drawing views. Undo restores the phase and its data.
 
+## Review phase quantities
+
+Select a phase in the model tree and choose **BIM → Manage → Lifecycle → Phase Summary…**. The report shows demolition, infill and retained wall volumes in cubic metres. Expand a wall to review its opening changes. Double-click a row or use **Select in Model** to select its source in the model tree and inspect its **Data** properties. The report stays open while you work and updates after recompute, Undo and Redo.
+
+The report compares the selected phase with the preceding lifecycle state, using the original geometry as the baseline for the first phase. It counts shared work once when two openings affect the same wall material. It counts retained volume once per compared wall. The quantities are independent of 3D visibility and the active display phase.
+
+If a wall comparison is unavailable, the report marks the totals as incomplete and excludes that wall. Hover over the unavailable row to read the reason. The report covers wall material affected by opening changes. Window installation and removal quantities require separate work records.
+
 ## Worked check
 
 The example changes a 1,000 × 1,000 mm opening to 1,500 × 800 mm in a 200 mm wall. With the same left edge and sill, the result is **0.080 m³ of demolition** at the side, **0.040 m³ of infill** above the aperture and **2.720 m³ of retained wall**. [Wall with one window.FCStd](../examples/Wall%20with%20one%20window.FCStd)
@@ -46,7 +54,9 @@ On macOS with FreeCAD installed, run `bash scripts/freecad-dev.sh check` from th
 
 The full wall exchange test generates a rotated wall and checks three snapshots with zero, one and two replacement windows. It checks IFC schema, relationships, identities, status values and world geometry, then verifies the geometry after Native IFC reimport. A successful run prints `FULL_HOST_EXCHANGE_CHECK_OK`.
 
+The phase summary test checks opening links and totals across two walls, overlapping work, comparison with the preceding phase and recovery of an unavailable wall comparison after Undo. A successful run prints `PHASE_SUMMARY_CHECK_OK`.
+
 ## Next milestones
 
-1. **Phase quantities and history.** Add a phase summary with links to the object-level quantities. Test corrections in earlier phases and their effect on later states.
+1. **Lifecycle history.** Exercise corrections and additions in earlier phases and verify the resulting quantities and inherited geometry in later states.
 2. **Building-scale changes.** Extend the workflow to new and removed elements and material replacement. Use a SketchArch renovation model to verify wall joins, multi-segment hosts, phase-specific drawings and quantities, and IFC exchange across multiple hosts.

@@ -91,6 +91,25 @@ class PhaseProperties:
             _edit_phase_details(_selected_object())
 
 
+class ShowPhaseSummary:
+    def GetResources(self):
+        return {"MenuText": "Phase Summary…",
+                "ToolTip": "Review the phase's wall quantities and select their opening changes."}
+
+    def IsActive(self):
+        from .lifecycle import is_phase
+
+        return is_phase(_selected_object())
+
+    def Activated(self):
+        from .lifecycle import is_phase
+        from .phase_summary_dialog import show_phase_summary
+
+        phase = _selected_object()
+        if is_phase(phase):
+            show_phase_summary(phase)
+
+
 def _phase_options(phases):
     return {f"{phase.LifecycleOrder}. {phase.Label}": phase for phase in phases}
 

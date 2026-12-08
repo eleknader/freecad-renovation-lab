@@ -20,6 +20,7 @@ from freecad.renovation_lab.opening import Dimensions, _placed
 from freecad.renovation_lab.phase_changes import (
     change_window, phase_change_result, preview_solids, show_phase_changes, show_phase_change_solids,
 )
+from freecad.renovation_lab.phase_summary import phase_summary
 from freecad.renovation_lab.window_version import create_window_version, show_window_phase, window_version_phases
 
 VOLUMES = (3.402, 3.078, 2.862)
@@ -592,6 +593,81 @@ def check_full_host_exchange():
     print("FULL_HOST_EXCHANGE_CHECK_OK")
 
 
+def check_phase_summary():
+    import Arch
+    from ArchWindowPresets import makeWindowPreset
+
+    doc = App.newDocument("PhaseQuantitySummary")
+    doc.UndoMode = 1
+
+    def make_wall(y, offsets):
+        wall = Arch.makeWall(length=5000, width=200, height=3000, align="Center")
+        wall.Placement = App.Placement(App.Vector(0, y, 0), App.Rotation())
+        windows = []
+        for x in offsets:
+            placement = App.Placement(App.Vector(x, y - 100, 800), App.Rotation(App.Vector(1, 0, 0), 90))
+            window = makeWindowPreset("Fixed", 1000, 1000, 50, 50, 10, 50, 50, 0, 0, placement)
+            window.Hosts = [wall]
+            windows.append(window)
+        doc.recompute()
+        return windows
+
+    def check_totals(report, demolition, infill, retained):
+        check_close(report.demolition_m3, demolition)
+        check_close(report.infill_m3, infill)
+        check_close(report.retained_m3, retained)
+
+    try:
+        west, east = make_wall(0, (-1800, -700))
+        other, = make_wall(2500, (-1500,))
+        first = create_phase(doc, "Window renovation", "1980")
+        assert not phase_summary(first).walls
+        west_version = create_window_version(west, first)
+        east_version = create_window_version(east, first)
+        other_version = create_window_version(other, first)
+        west_version.Width = 1100
+        placement = east_version.Placement
+        placement.move(App.Vector(-100, 0, 0))
+        east_version.Placement = placement
+        other_version.Height = 800
+        doc.recompute()
+
+        summary = phase_summary(first)
+        assert len(summary.walls) == 2 and not any(wall.status for wall in summary.walls)
+        check_totals(summary, 0.020, 0.060, 5.380)
+        shared = next(wall for wall in summary.walls if wall.wall == west_version.Hosts[0])
+        assert {row.result for row in shared.openings} == {
+            phase_change_result(west_version), phase_change_result(east_version)}
+        # Both new cuts cover the original 100 mm gap. Its volume is counted once.
+        check_totals(shared, 0.020, 0.020, 2.580)
+
+        later = create_phase(doc, "Window replacement", "2000")
+        replacement = create_window_version(east_version, later)
+        replacement.Width = 1150
+        doc.recompute()
+        summary = phase_summary(later)
+        assert len(summary.walls) == 1 and not summary.walls[0].status
+        check_totals(summary, 0.030, 0, 2.570)
+
+        moved = other_version.Hosts[0]
+        doc.openTransaction("Move one wall version")
+        placement = moved.Placement
+        placement.move(App.Vector(100, 0, 0))
+        moved.Placement = placement
+        doc.recompute()
+        doc.commitTransaction()
+        summary = phase_summary(first)
+        unavailable, = [wall for wall in summary.walls if wall.status]
+        assert unavailable.wall == moved and unavailable.openings[0].status
+        check_totals(summary, 0.020, 0.020, 2.580)
+        doc.undo()
+        doc.recompute()
+        check_totals(phase_summary(first), 0.020, 0.060, 5.380)
+    finally:
+        App.closeDocument(doc.Name)
+    print("PHASE_SUMMARY_CHECK_OK")
+
+
 def main():
     qt_application = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     reference = App.openDocument(os.environ["RENOVATION_REFERENCE_MODEL"])
@@ -662,6 +738,7 @@ def main():
     check_window_version()
     check_phase_change_drawing()
     check_full_host_exchange()
+    check_phase_summary()
     qt_application.processEvents()
     print("OPENING_HISTORY_CHECK_OK")
 
