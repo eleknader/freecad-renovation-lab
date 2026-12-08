@@ -238,6 +238,55 @@ class SetActivePhase:
             Gui.Selection.clearSelection()
 
 
+class MoveWallHistory:
+    def GetResources(self):
+        return {
+            "MenuText": "Move Wall in All Phases…",
+            "ToolTip": "Move a wall, its lifecycle versions and hosted windows by the same distance.",
+        }
+
+    def IsActive(self):
+        from .window_version import is_versioned_wall
+
+        return is_versioned_wall(_selected_object())
+
+    def Activated(self):
+        import Part
+        from PySide import QtWidgets
+
+        from .window_version import is_versioned_wall, move_wall_history
+
+        wall = _selected_object()
+        if not is_versioned_wall(wall):
+            return
+        parent = Gui.getMainWindow()
+        title = "Move Wall in All Phases"
+        dialog = QtWidgets.QDialog(parent)
+        dialog.setWindowTitle(title)
+        form = QtWidgets.QFormLayout(dialog)
+        fields = []
+        for axis in "XYZ":
+            field = QtWidgets.QDoubleSpinBox(dialog)
+            field.setRange(-1e9, 1e9)
+            field.setDecimals(3)
+            field.setSuffix(" mm")
+            form.addRow(f"{axis} offset", field)
+            fields.append(field)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok |
+                                             QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        accepted = dialog.exec() == QtWidgets.QDialog.Accepted
+        offset = App.Vector(*(field.value() for field in fields))
+        dialog.deleteLater()
+        if accepted:
+            try:
+                move_wall_history(wall, offset)
+            except (ValueError, RuntimeError, Part.OCCError) as error:
+                QtWidgets.QMessageBox.warning(parent, title, str(error))
+
+
 class ShowPhaseChanges:
     def GetResources(self):
         return {
@@ -323,29 +372,29 @@ class CreateChangeDrawing:
 class ExportWindowPhase:
     def GetResources(self):
         return {
-            "MenuText": "Export Window Phase to IFC…",
-            "ToolTip": "Export the selected lifecycle window, opening and host as an IFC4.3 snapshot.",
+            "MenuText": "Export Wall Phase to IFC…",
+            "ToolTip": "Export the wall and all its hosted openings and windows as an IFC4.3 snapshot.",
         }
 
     def IsActive(self):
-        from .window_version import window_versions
+        from .window_version import wall_phase_versions
 
-        return len(window_versions(_selected_object())) > 1
+        return len(wall_phase_versions(_selected_object())) > 1
 
     def Activated(self):
         import Part
         from PySide import QtWidgets
 
         from .exchange import export_window_phase
-        from .window_version import window_for_phase, window_versions
+        from .window_version import version_for_phase, wall_phase_versions
 
         selected = _selected_object()
-        versions = window_versions(selected)
+        versions = wall_phase_versions(selected)
         if len(versions) < 2:
             return
         options = {label: phase for label, phase in _window_phase_options(selected.Document).items()
-                   if window_for_phase(versions, phase) is not None}
-        title = "Export Window Phase to IFC"
+                   if version_for_phase(versions, phase) is not None}
+        title = "Export Wall Phase to IFC"
         parent = Gui.getMainWindow()
         current = getattr(selected, "LifecyclePhase", None)
         index = next((index for index, phase in enumerate(options.values()) if phase == current), 0)

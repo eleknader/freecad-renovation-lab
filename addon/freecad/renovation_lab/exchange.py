@@ -1,12 +1,25 @@
-"""Export an opening phase as an IFC4.3 snapshot."""
+"""Export an IFC4.3 snapshot of a wall state and its openings."""
 
+from dataclasses import dataclass
+from math import isclose
 from types import SimpleNamespace
 from uuid import UUID, uuid5
 
 import FreeCAD as App
 
 from .geometry import compare_shapes, model_shape
-from .opening import _placed, evaluate, output, resolve
+from .opening import _hosted_objects, _placed, evaluate, output, resolve
+
+
+@dataclass(frozen=True)
+class _OpeningSnapshot:
+    label: str
+    identity: str
+    cut: object
+    status: str
+    window: object
+    window_id: str
+    window_status: str
 
 
 def export_phase(operation, phase, path):
@@ -25,9 +38,11 @@ def export_phase(operation, phase, path):
         if max(mismatch.demolition_m3, mismatch.infill_m3) > 1e-8:
             raise ValueError("The original wall changed. Reapply Modify Opening before exporting.")
 
-    _write_snapshot(operation, phase, source.frame, wall, opening, window,
-                    operation.ExistingWindowId if existing else operation.ReplacementId,
-                    "EXISTING", "DEMOLISH" if existing else "NEW", path)
+    window_id = operation.ExistingWindowId if existing else operation.ReplacementId
+    aperture = _OpeningSnapshot(opening.Label, operation.OpeningId,
+                                opening.Proxy.getSubVolume(opening, host=wall), "EXISTING",
+                                window, window_id, "DEMOLISH" if existing else "NEW")
+    _write_snapshot(operation, phase, source.frame, wall, [aperture], path)
 
 
 def export_history_phase(phase, path):
@@ -37,56 +52,82 @@ def export_history_phase(phase, path):
     if history is None:
         raise ValueError("Select an opening history phase.")
     opening_status = "EXISTING" if phase.PreviousPhase and phase.PreviousPhase.Opening else "NEW"
-    _write_snapshot(history, phase.Label, phase.Wall.Placement, phase.Wall,
-                    phase.Opening, phase.Window, phase.WindowId, opening_status, "NEW", path)
+    openings = []
+    if phase.Opening:
+        opening = phase.Opening
+        openings.append(_OpeningSnapshot(
+            opening.Label, history.OpeningId, opening.Proxy.getSubVolume(opening, host=phase.Wall),
+            opening_status, phase.Window, phase.WindowId, "NEW"))
+    _write_snapshot(history, phase.Label, phase.Wall.Placement, phase.Wall, openings, path)
 
 
 def export_window_phase(selected, phase, path):
-    """Export one native, versioned window together with its opening and host."""
-    from .window_version import window_for_phase, window_versions
+    """Export the complete host selected through a lifecycle window or wall."""
+    from .window_version import _original, version_for_phase, wall_phase_versions
 
-    versions = window_versions(selected)
-    if len(versions) < 2:
-        raise ValueError("Select a BIM window with a lifecycle version.")
-    window = window_for_phase(versions, phase)
-    if window is None:
-        raise ValueError("This window is absent from the selected phase.")
-    window.Document.recompute()
-    source = resolve(window, allow_other_windows=True)
-    if source.other_windows:
-        raise ValueError("Window phase IFC export requires a wall with one opening.")
-    opening_cut = source.gross.common(source.cut)
-    if not opening_cut.Solids:
-        raise ValueError("The window has no opening inside its host wall.")
-    original = versions[0]
-    ids, window_id = _window_snapshot_ids(original, window)
+    states = wall_phase_versions(selected)
+    if len(states) < 2:
+        raise ValueError("Select a wall with lifecycle history or one of its windows.")
+    wall = version_for_phase(states, phase)
+    if wall is None:
+        raise ValueError("This wall is absent from the selected phase.")
+    wall.Document.recompute()
+    original_wall = states[0]
+    windows = sorted(_hosted_objects(wall), key=lambda window: _original(window).Name)
+    originals = _hosted_objects(original_wall)
+    if len(windows) != len(originals) or {_original(window) for window in windows} != set(originals):
+        raise ValueError("The selected wall state is missing one or more window versions.")
+    if not windows:
+        raise ValueError("The selected wall has no native hosted windows.")
+
+    source = resolve(windows[0], allow_other_windows=True)
+    namespace = UUID(wall.Document.Uid)
+    ids = _wall_snapshot_ids(original_wall, namespace)
+    openings = [_window_opening(window, source, phase, namespace) for window in windows]
     phase_name = phase.Label if phase else "Original"
-    status = "NEW" if phase and getattr(window, "LifecyclePhase", None) == phase else "EXISTING"
-    _write_snapshot(ids, phase_name, source.frame, source.wall, window, window, window_id,
-                    "EXISTING", status, path, opening_label=f"{original.Label} opening",
-                    opening_cut=opening_cut)
+    _write_snapshot(ids, phase_name, source.frame, wall, openings, path)
 
 
-def _window_snapshot_ids(original, window):
-    namespace = UUID(original.Document.Uid)
+def _window_opening(window, source, phase, namespace):
+    from .window_version import _original
 
-    def object_id(obj):
-        return (getattr(obj, "GlobalId", "") or getattr(obj, "IfcData", {}).get("IfcUID")
-                or uuid5(namespace, obj.Name).hex)
+    original = _original(window)
+    physical = window.CloneOf if getattr(window, "LifecycleRetained", False) else window
+    if physical is None:
+        raise ValueError(f"{window.Label} has no retained window to export.")
+    cutter = source.cut if window == source.window else window.Proxy.getSubVolume(window, host=source.wall)
+    if not cutter or cutter.isNull():
+        raise ValueError(f"{window.Label} has no wall cutter to export.")
+    cut = source.gross.common(cutter)
+    if not cut.Solids:
+        raise ValueError(f"{window.Label} has no opening inside its host wall.")
+    bounds = _placed(cut, source.frame.inverse()).BoundBox
+    if (not isclose(bounds.YLength, source.bounds.YLength, abs_tol=0.001)
+            or not isclose(bounds.XLength * bounds.YLength * bounds.ZLength, cut.Volume,
+                           rel_tol=1e-8, abs_tol=0.1)):
+        raise ValueError(f"{window.Label} requires a rectangular through-opening for IFC export.")
+    new = phase and physical != original and getattr(physical, "LifecyclePhase", None) == phase
+    return _OpeningSnapshot(
+        f"{original.Label} opening", uuid5(namespace, f"IFC snapshot: opening of {original.Name}").hex,
+        cut, "EXISTING", window, _object_id(physical, namespace), "NEW" if new else "EXISTING")
 
-    ids = SimpleNamespace(
+
+def _object_id(obj, namespace):
+    return (getattr(obj, "GlobalId", "") or getattr(obj, "IfcData", {}).get("IfcUID")
+            or uuid5(namespace, obj.Name).hex)
+
+
+def _wall_snapshot_ids(original_wall, namespace):
+    return SimpleNamespace(
         ProjectId=uuid5(namespace, "IFC snapshot: project").hex,
         SiteId=uuid5(namespace, "IFC snapshot: site").hex,
         BuildingId=uuid5(namespace, "IFC snapshot: building").hex,
         StoreyId=uuid5(namespace, "IFC snapshot: storey").hex,
-        WallId=object_id(original.Hosts[0]),
-        OpeningId=uuid5(namespace, f"IFC snapshot: opening of {original.Name}").hex,
+        WallId=_object_id(original_wall, namespace),
     )
-    return ids, object_id(window)
 
 
-def _write_snapshot(ids, phase_name, placement, wall, opening, window, window_id,
-                    opening_status, window_status, path, *, opening_label=None, opening_cut=None):
+def _write_snapshot(ids, phase_name, placement, wall, openings, path):
     import ifcopenshell.guid
     from ifcopenshell.api import aggregate, context, feature, geometry, project, pset, root, spatial, unit
     from ifcopenshell.util.pset import get_template
@@ -140,16 +181,17 @@ def _write_snapshot(ids, phase_name, placement, wall, opening, window, window_id
     extrusion(wall_obj, gross, placement)
     status(wall_obj, "Pset_WallCommon", "EXISTING")
 
-    if opening:
-        opening_obj = entity("IfcOpeningElement", opening_label or opening.Label, ids.OpeningId)
+    for opening in openings:
+        opening_obj = entity("IfcOpeningElement", opening.label, opening.identity)
         opening_obj.PredefinedType = "OPENING"
-        cut = opening_cut if opening_cut is not None else opening.Proxy.getSubVolume(opening, host=wall)
-        extrusion(opening_obj, _placed(cut, inverse).BoundBox, placement)
+        extrusion(opening_obj, _placed(opening.cut, inverse).BoundBox, placement)
         feature.add_feature(model, feature=opening_obj, element=wall_obj)
-        status(opening_obj, "Pset_OpeningElementCommon", opening_status)
+        status(opening_obj, "Pset_OpeningElementCommon", opening.status)
 
-    if window:
-        window_obj = entity("IfcWindow", window.Label, window_id)
+        window = opening.window
+        if window is None:
+            continue
+        window_obj = entity("IfcWindow", window.Label, opening.window_id)
         window_obj.OverallWidth = window.Width.Value / 1000
         window_obj.OverallHeight = window.Height.Value / 1000
         spatial.assign_container(model, relating_structure=storey, products=[window_obj])
@@ -171,5 +213,5 @@ def _write_snapshot(ids, phase_name, placement, wall, opening, window, window_id
         geometry.assign_representation(model, product=window_obj, representation=rep)
         geometry.edit_object_placement(model, product=window_obj)
         feature.add_filling(model, opening=opening_obj, element=window_obj)
-        status(window_obj, "Pset_WindowCommon", window_status)
+        status(window_obj, "Pset_WindowCommon", opening.window_status)
     model.write(str(path))

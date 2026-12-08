@@ -10,8 +10,8 @@ Renovation Lab is a Python add-on for planning, documenting and measuring renova
 
 ## Current scope
 
-- **Model in BIM.** Create named phases and edit hosted windows using their native properties. Windows in the same straight, single-layer wall share one wall version in a phase. The wall version carries unchanged windows and their openings.
+- **Model in BIM.** Create named phases and edit hosted windows using their native properties. Windows in the same straight, single-layer wall share one wall version per phase. Move the wall and its hosted windows across all versions in one Undo step.
 - **Inspect and document the work.** Toggle demolition and infill under each changed window. Read its quantities and use the opening changes as sources when creating views on a TechDraw sheet.
-- **Exchange a phase state.** The add-on exports a single-opening wall with its opening and window as IFC4.3. Wall and opening identities persist across snapshots. The replacement window has its own identity.
+- **Exchange a wall phase.** Export one lifecycle wall with all its hosted openings and windows as IFC4.3. The wall, openings and retained windows keep their identities across snapshots. Replacement windows receive separate identities.
 
-The next milestone is IFC exchange for every opening and filling in a shared wall. [Lifecycle workflow and roadmap](docs/lifecycle-workflow.md)
+[Lifecycle workflow and roadmap](docs/lifecycle-workflow.md)

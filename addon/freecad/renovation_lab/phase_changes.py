@@ -19,6 +19,10 @@ PREVIEW_COLORS = {
     "RetainedShape": (0.67, 0.69, 0.72),
 }
 _updating_previews = set()
+WALL_BOUNDS_MISMATCH = (
+    "Wall versions must share their outer bounds for an opening comparison. "
+    "Undo the individual edit or move the wall in all phases."
+)
 
 
 def previous_window(window):
@@ -81,6 +85,8 @@ def _set_window_shape(obj, window, shape):
 class PhaseChangeGeometry:
     def execute(self, obj):
         try:
+            if getattr(obj, "ComparisonStatus", ""):
+                obj.ComparisonStatus = ""
             if _has_comparison_inputs(obj):
                 self._update_shapes(obj)
             else:
@@ -114,7 +120,10 @@ class PhaseChangeGeometry:
         directions = ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax")
         if any(not isclose(getattr(before_bounds, axis), getattr(bounds, axis), abs_tol=0.001)
                for axis in directions):
-            raise ValueError("The change elevation requires the same outer wall bounds in both phases.")
+            PhaseChangeGeometry._clear_geometry(obj)
+            if "ComparisonStatus" in obj.PropertiesList:
+                obj.ComparisonStatus = WALL_BOUNDS_MISMATCH
+            return
 
         volumes, removal, addition = compare_shapes(before, after)
         demolition = _opening_work(obj, removal, demolition=True)
@@ -223,13 +232,23 @@ def _add_result(window):
     return result
 
 
+def _add_comparison_status(result):
+    if "ComparisonStatus" not in result.PropertiesList:
+        result.addProperty("App::PropertyString", "ComparisonStatus", "Phase Changes",
+                           "Reason an opening comparison is unavailable")
+        result.setEditorMode("ComparisonStatus", 1)
+        result.setPropertyStatus("ComparisonStatus", "Output")
+        result.touch()
+
+
 def _update_tree_visibility(result):
     if not App.GuiUp:
         return
-    visible = bool(result.DemolitionVolume.Value or result.InfillVolume.Value)
+    has_changes = bool(result.DemolitionVolume.Value or result.InfillVolume.Value)
+    visible = has_changes or bool(getattr(result, "ComparisonStatus", ""))
     if result.ViewObject.ShowInTree != visible:
         result.ViewObject.ShowInTree = visible
-    if not visible and result.Visibility:
+    if not has_changes and result.Visibility:
         result.Visibility = False
 
 
@@ -277,6 +296,8 @@ def _ensure_preview_view(result):
 
 
 def _restore_preview_view(result):
+    had_status = "ComparisonStatus" in result.PropertiesList
+    _add_comparison_status(result)
     _ensure_preview_view(result)
     if type(result.Proxy) is not PhaseChangeGeometry:
         result.Proxy = PhaseChangeGeometry()
@@ -292,7 +313,8 @@ def _restore_preview_view(result):
         _attach_change_to_window(result, result.ChangeWindow)
         _ensure_solids(result)
         _label_change_result(result)
-        if len(existing) < len(PREVIEW_COLORS) or len(_hosted_objects(result.BeforeWall)) > 1:
+        if (not had_status or not result.isValid() or len(existing) < len(PREVIEW_COLORS)
+                or len(_hosted_objects(result.BeforeWall)) > 1):
             result.touch()
             result.Document.recompute([result, *preview_solids(result)])
         _update_tree_visibility(result)
@@ -333,6 +355,7 @@ def ensure_phase_change(window):
     if preceding is None:
         raise ValueError("Select a window version with a preceding wall state.")
     result = phase_change_result(window) or _add_result(window)
+    _add_comparison_status(result)
     if type(result.Proxy) is not PhaseChangeGeometry:
         result.Proxy = PhaseChangeGeometry()
         result.touch()
@@ -614,6 +637,8 @@ def show_phase_change_solids(window, *, roles=None):
         with _preview_update(doc):
             result = ensure_phase_change(window)
             doc.recompute()
+            if result.ComparisonStatus:
+                raise ValueError(result.ComparisonStatus)
             if not result.isValid() or not (result.DemolitionVolume.Value or result.InfillVolume.Value):
                 raise ValueError("The selected opening has no valid change geometry.")
             if App.GuiUp:
@@ -647,6 +672,8 @@ def show_phase_changes(window, page=None):
     try:
         result = ensure_phase_change(window)
         doc.recompute()
+        if result.ComparisonStatus:
+            raise ValueError(result.ComparisonStatus)
         if not result.isValid() or result.Shape.isNull():
             raise ValueError("The wall states could not be compared. See Report View for details.")
         view = phase_change_elevation(result) or add_phase_change_elevation(result, page)

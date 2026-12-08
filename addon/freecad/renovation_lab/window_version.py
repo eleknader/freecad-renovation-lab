@@ -1,5 +1,7 @@
 """Editable native window and host versions for a lifecycle phase."""
 
+from math import isclose, isfinite
+
 import FreeCAD as App
 
 from .geometry import WALL_TYPES, compare_shapes, model_shape
@@ -25,8 +27,8 @@ def window_versions(window):
                         and can_version_window(obj) and is_phase(obj.LifecyclePhase))]
 
 
-def window_for_phase(versions, phase):
-    """Resolve the most recent window state in the requested phase."""
+def version_for_phase(versions, phase):
+    """Resolve the most recent state in the requested phase."""
     if not versions:
         return None
     if phase is not None and (not is_phase(phase) or phase.Document != versions[0].Document):
@@ -34,6 +36,9 @@ def window_for_phase(versions, phase):
     order = phase.LifecycleOrder if phase else 0
     available = [window for window in versions if _phase_order(window) <= order]
     return max(available, key=_phase_order, default=None)
+
+
+window_for_phase = version_for_phase
 
 
 def _phase_order(window):
@@ -234,6 +239,84 @@ def _wall_versions(wall):
     return [original, *(obj for obj in original.InList
                         if getattr(obj, "LifecycleSource", None) == original
                         and getattr(obj, "IfcType", None) in WALL_TYPES and is_phase(obj.LifecyclePhase))]
+
+
+def wall_phase_versions(selected):
+    """Return all states of the selected wall or of the selected window's host."""
+    if can_version_window(selected):
+        selected = selected.Hosts[0]
+    return _wall_versions(selected) if getattr(selected, "IfcType", None) in WALL_TYPES else []
+
+
+def is_versioned_wall(wall):
+    return getattr(wall, "IfcType", None) in WALL_TYPES and len(_wall_versions(wall)) > 1
+
+
+def _global_translation(obj, offset):
+    placement = App.Placement(obj.Placement)
+    parent_rotation = obj.getGlobalPlacement().Rotation.multiply(placement.Rotation.inverted())
+    placement.move(parent_rotation.inverted().multVec(offset))
+    return placement
+
+
+def _window_centre(window):
+    parent = window.getGlobalPlacement().multiply(window.Placement.inverse())
+    return parent.multVec(window.Shape.BoundBox.Center)
+
+
+def move_wall_history(selected, offset):
+    """Translate a supported wall, its phase versions and their hosted windows in one Undo step."""
+    if not is_versioned_wall(selected):
+        raise ValueError("Select an original or versioned BIM wall with lifecycle history.")
+    if not all(isfinite(value) for value in (offset.x, offset.y, offset.z)):
+        raise ValueError("Enter finite translation distances.")
+    if offset.Length == 0:
+        return
+
+    doc = selected.Document
+    walls = _wall_versions(selected)
+    windows = list(dict.fromkeys(window for wall in walls for window in _hosted_objects(wall)))
+    if any(not can_version_window(window) for window in windows):
+        raise ValueError("Moving a wall history currently supports native windows with one host.")
+    if any(wall.Additions or wall.Subtractions for wall in walls):
+        raise ValueError("Moving a wall history currently supports walls with hosted windows only.")
+
+    from .phase_changes import _has_comparison_inputs
+
+    comparisons = [result for wall in walls for result in wall.InList
+                   if getattr(result, "AfterWall", None) == wall and _has_comparison_inputs(result)]
+    doc.recompute()
+    if any(not result.isValid() or result.Shape.isNull() for result in comparisons):
+        raise ValueError("Restore the wall's opening comparisons before moving it in all phases.")
+    bounds = {wall: model_shape(wall).BoundBox for wall in walls}
+    centres = {window: _window_centre(window) for window in windows if not window.Shape.isNull()}
+    # Native wall placements leave the Draft line's coupled Start/End fields out of Undo.
+    editable = [window for window in windows if not getattr(window, "LifecycleRetained", False)]
+    manual = [window for window in editable if not window.MoveWithHost]
+    for obj in (*walls, *editable):
+        if any(path.lstrip(".").startswith("Placement") for path, _ in obj.ExpressionEngine):
+            raise ValueError(f"{obj.Label} has an expression-driven placement.")
+
+    doc.openTransaction("Move Wall in All Phases")
+    try:
+        # Let BIM move its hosted windows while recording the native wall edit.
+        for obj in (*walls, *manual):
+            obj.Placement = _global_translation(obj, offset)
+        doc.recompute()
+        for wall, before in bounds.items():
+            after = model_shape(wall).BoundBox
+            if ((after.Center - before.Center - offset).Length > 0.001
+                    or not isclose(after.DiagonalLength, before.DiagonalLength, abs_tol=0.001)):
+                raise ValueError(f"{wall.Label} could not be moved by the requested distance.")
+        for window, centre in centres.items():
+            if window.Shape.isNull() or (_window_centre(window) - centre - offset).Length > 0.001:
+                raise ValueError(f"{window.Label} could not follow its host wall.")
+        if any(not result.isValid() or result.Shape.isNull() for result in comparisons):
+            raise ValueError("The opening comparisons could not be updated after the move.")
+        doc.commitTransaction()
+    except Exception:
+        doc.abortTransaction()
+        raise
 
 
 def _preceding_window(window, phase):

@@ -10,6 +10,8 @@ The editable window needs an independent sketch with named **Width** and **Heigh
 
 **Membership only** assigns one or more existing BIM elements to a phase. Those assignments can be changed through **Data → Lifecycle → Lifecycle Phase** or cleared with **Original (no phase)**. The generated versions belong to the phase in which they were created.
 
+To reposition a versioned wall, select the original or a phase version and use **Move Wall in All Phases…**. Enter the X, Y and Z offsets in model coordinates. The wall states and hosted windows move in one Undo step. An individual edit that makes the wall bounds differ pauses the opening comparison and explains the issue in **Data → Phase Changes → Comparison Status**.
+
 ## Review and document the work
 
 Wall and window versions use `Original name - Phase name`. The labels follow the original object and phase names. An opening change sits under the window that caused it, so a quantity or elevation can be traced to its BIM object. Opening an older model with the current add-on refreshes its phase labels and change rows.
@@ -33,10 +35,18 @@ The example changes a 1,000 × 1,000 mm opening to 1,500 × 800 mm in a 200 mm w
 
 ## IFC exchange
 
-Use **Export Window Phase to IFC…** on an original or versioned window in a single-opening wall. The selected state is written as an IFC4.3 snapshot with wall, opening and filling relationships. The wall and opening preserve their identities. The replacement window has a separate identity. The export writes typed `Status` values such as `EXISTING` and `NEW`. [IFC opening relationships](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcOpeningElement.htm) · [IFC element status](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/PEnum_ElementStatus.htm)
+1. Select the original or phase version of the wall, or one of its hosted windows. In **BIM → Manage → Lifecycle**, choose **Export Wall Phase to IFC…**.
+2. Select **Original** or a named phase and save the IFC file. Repeat for each state you need to exchange.
+
+Each IFC4.3 file contains one straight, single-layer wall with its rectangular through-openings and hosted windows. In IFC, each opening voids that wall and has its own window filling. The wall, openings and retained windows keep their identities across snapshots. Replacement windows receive separate identities. The export writes typed `Status` values such as `EXISTING` and `NEW`. [IFC opening relationships](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcOpeningElement.htm) · [IFC element status](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/PEnum_ElementStatus.htm)
+
+## Run the regression checks
+
+On macOS with FreeCAD installed, run `bash scripts/freecad-dev.sh check` from the repository root. Set `FREECAD_APP` if FreeCAD is installed outside `/Applications/FreeCAD.app`.
+
+The full wall exchange test generates a rotated wall and checks three snapshots with zero, one and two replacement windows. It checks IFC schema, relationships, identities, status values and world geometry, then verifies the geometry after Native IFC reimport. A successful run prints `FULL_HOST_EXCHANGE_CHECK_OK`.
 
 ## Next milestones
 
-1. **Full host exchange.** Export every opening with its correct filling and stable identity. Check the IFC geometry after reimport.
-2. **Phase quantities and history.** Add a phase summary with links to the object-level quantities. Test corrections in earlier phases and their effect on later states.
-3. **Building-scale changes.** Extend the workflow to new and removed elements and material replacement. Use a SketchArch renovation model to verify wall joins, multi-segment hosts and phase-specific drawings and quantities.
+1. **Phase quantities and history.** Add a phase summary with links to the object-level quantities. Test corrections in earlier phases and their effect on later states.
+2. **Building-scale changes.** Extend the workflow to new and removed elements and material replacement. Use a SketchArch renovation model to verify wall joins, multi-segment hosts, phase-specific drawings and quantities, and IFC exchange across multiple hosts.

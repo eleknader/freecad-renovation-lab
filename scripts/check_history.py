@@ -1,4 +1,4 @@
-"""Verify the three opening phases in FreeCADCmd."""
+"""Verify lifecycle geometry, drawings and IFC exchange in FreeCADCmd."""
 
 import os
 from pathlib import Path
@@ -454,6 +454,144 @@ def check_window_phase_exchange(doc, version, directory):
     assert [obj.Visibility for obj in pairs] == [False, False, True, True]
 
 
+def inspect_host_snapshot(path, native_wall, expected, phase_name):
+    """Reimport an IFC snapshot and check every product against its FreeCAD source."""
+    import ifcopenshell.geom
+    import ifcopenshell.util.shape
+    import ifcopenshell.validate
+    from nativeifc import ifc_tools
+
+    previous_doc = App.ActiveDocument
+    doc = App.newDocument("FullHostExchangeImport")
+    try:
+        project = ifc_tools.create_document_object(doc, str(path), strategy=2, silent=True)
+        QtCore.QCoreApplication.processEvents()
+        doc.recompute()
+        model = ifc_tools.get_ifcfile(project)
+        logger = ifcopenshell.validate.json_logger()
+        ifcopenshell.validate.validate(model, logger)
+        assert not logger.statements, logger.statements
+        assert model.schema_identifier == "IFC4X3_ADD2"
+        assert model.by_type("IfcProject")[0].Phase == phase_name
+
+        wall, = model.by_type("IfcWall")
+        openings = {opening.Name: opening for opening in model.by_type("IfcOpeningElement")}
+        assert len(model.by_type("IfcWindow")) == len(expected)
+        assert len(model.by_type("IfcRelVoidsElement")) == len(expected)
+        assert len(model.by_type("IfcRelFillsElement")) == len(expected)
+        assert set(openings) == set(expected)
+        imported = {obj.GlobalId: obj for obj in doc.Objects if hasattr(obj, "GlobalId")}
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+
+        def verify_status(product, status):
+            value, = product.IsDefinedBy[0].RelatingPropertyDefinition.HasProperties
+            assert value.is_a("IfcPropertyEnumeratedValue")
+            assert value.EnumerationReference.Name == "PEnum_ElementStatus"
+            assert value.EnumerationValues[0].wrappedValue == status
+
+        def verify_bounds(product, bounds):
+            shape = ifcopenshell.geom.create_shape(settings, product)
+            vertices = ifcopenshell.util.shape.get_vertices(shape.geometry)
+            for index, axis in enumerate("XYZ"):
+                check_close(float(vertices[:, index].min()), getattr(bounds, axis + "Min") / 1000)
+                check_close(float(vertices[:, index].max()), getattr(bounds, axis + "Max") / 1000)
+
+        verify_status(wall, "EXISTING")
+        # Native IFC can include filling geometry in the wall object's compound.
+        verified_wall = max(imported[wall.GlobalId].Shape.Solids, key=lambda solid: solid.Volume)
+        native_shape = model_shape(native_wall)
+        check_close(verified_wall.Volume / 1e9, native_shape.Volume / 1e9)
+        check_close(verified_wall.common(native_shape).Volume / 1e9, native_shape.Volume / 1e9)
+        identities = {}
+        for label, (native_window, cut_bounds, status) in expected.items():
+            opening = openings[label]
+            assert not opening.ContainedInStructure
+            void, = opening.VoidsElements
+            fill, = opening.HasFillings
+            assert void.RelatingBuildingElement == wall
+            window = fill.RelatedBuildingElement
+            assert window.is_a("IfcWindow")
+            assert window.Name == native_window.Label
+            check_close(window.OverallWidth, native_window.Width.Value / 1000)
+            check_close(window.OverallHeight, native_window.Height.Value / 1000)
+            verify_status(opening, "EXISTING")
+            verify_status(window, status)
+            verify_bounds(opening, cut_bounds)
+            verify_bounds(window, native_window.Shape.BoundBox)
+            imported_window = imported[window.GlobalId]
+            assert imported_window.Shape.Faces, (imported_window.Label, imported_window.ShapeMode)
+            identities[label] = opening.GlobalId, window.GlobalId
+        assert len({identity for pair in identities.values() for identity in pair}) == 2 * len(expected)
+        return wall.GlobalId, identities
+    finally:
+        App.closeDocument(doc.Name)
+        if previous_doc:
+            App.setActiveDocument(previous_doc.Name)
+
+
+def check_full_host_exchange():
+    import Arch
+    import Part
+    from ArchWindowPresets import makeWindowPreset
+
+    doc = App.newDocument("FullHostExchange")
+    try:
+        wall = Arch.makeWall(length=5000, width=200, height=3000, align="Center")
+        frame = App.Placement(App.Vector(2500, 1000, 200), App.Rotation(App.Vector(0, 0, 1), 32))
+        wall.Placement = frame
+        windows = []
+        for label, x in (("West window", -1800), ("East window", 400)):
+            placement = App.Placement(App.Vector(x, -100, 800), App.Rotation(App.Vector(1, 0, 0), 90))
+            window = makeWindowPreset("Fixed", 1000, 1000, 50, 50, 10, 50, 50, 0, 0,
+                                      frame.multiply(placement))
+            window.Label = label
+            window.Hosts = [wall]
+            windows.append(window)
+        doc.recompute()
+        phase = create_phase(doc, "Window change")
+        first = create_window_version(windows[0], phase)
+        host, = first.Hosts
+        retained, = [obj for obj in phase_members(phase) if getattr(obj, "LifecycleRetained", False)]
+        first.Width = 1500
+        first.Height = 800
+        doc.recompute()
+        gross = _placed(Part.makeBox(5000, 200, 3000, App.Vector(-2500, -100, 0)), frame)
+
+        def check(selection, target, states, statuses, directory, filename):
+            path = directory / filename
+            export_window_phase(selection, target, path)
+            state_wall, = states[0].Hosts
+            expected = {
+                f"{original.Label} opening":
+                    (state, gross.common(state.Proxy.getSubVolume(state, host=state_wall)).BoundBox, status)
+                for original, state, status in zip(windows, states, statuses)
+            }
+            return inspect_host_snapshot(path, state_wall, expected, target.Label if target else "Original")
+
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            original_id, original = check(first, None, windows, ("EXISTING", "EXISTING"),
+                                          directory, "Original.ifc")
+            retained_id, one_edit = check(host, phase, (first, retained), ("NEW", "EXISTING"),
+                                          directory, "Retained companion.ifc")
+            second = create_window_version(retained, phase)
+            second.Width = 800
+            doc.recompute()
+            assert second.Hosts == [host]
+            revised_id, two_edits = check(windows[1], phase, (first, second), ("NEW", "NEW"),
+                                          directory, "Two edited windows.ifc")
+        assert original_id == retained_id == revised_id
+        for label, (opening_id, window_id) in original.items():
+            assert opening_id == one_edit[label][0] == two_edits[label][0]
+            assert window_id != two_edits[label][1]
+        assert one_edit["East window opening"] == original["East window opening"]
+        assert one_edit["West window opening"] == two_edits["West window opening"]
+    finally:
+        App.closeDocument(doc.Name)
+    print("FULL_HOST_EXCHANGE_CHECK_OK")
+
+
 def main():
     qt_application = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     reference = App.openDocument(os.environ["RENOVATION_REFERENCE_MODEL"])
@@ -523,6 +661,7 @@ def main():
     check_project_lifecycle()
     check_window_version()
     check_phase_change_drawing()
+    check_full_host_exchange()
     qt_application.processEvents()
     print("OPENING_HISTORY_CHECK_OK")
 
