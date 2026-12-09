@@ -1,4 +1,4 @@
-"""Read-only volume comparison for two evaluated BIM wall states."""
+"""Read-only volume comparison for evaluated BIM solids."""
 
 from dataclasses import dataclass
 from math import isclose, isfinite
@@ -24,7 +24,7 @@ def compare_walls(existing, proposed):
 
 
 def compare_shapes(before, after):
-    """Return wall quantities and the demolition and infill shapes."""
+    """Return quantities and the demolition and addition shapes."""
     demolition_shape = before.cut(after)
     infill_shape = after.cut(before)
     demolition = _volume(demolition_shape)
@@ -37,7 +37,7 @@ def compare_shapes(before, after):
         isclose(before_volume, retained + demolition, rel_tol=1e-8, abs_tol=0.1)
         and isclose(after_volume, retained + infill, rel_tol=1e-8, abs_tol=0.1)
     ):
-        raise ValueError("The Boolean results do not account for both wall volumes.")
+        raise ValueError("The Boolean results do not account for both solid volumes.")
 
     volumes = WallVolumes(
         existing_m3=before_volume / 1e9,
@@ -52,12 +52,16 @@ def compare_shapes(before, after):
 def model_shape(wall):
     if getattr(wall, "IfcType", None) not in WALL_TYPES:
         raise ValueError(f"{wall.Label} is not a BIM wall.")
+    return element_shape(wall)
 
-    shape = wall.Shape.copy()
+
+def element_shape(element):
+    """Read an element's evaluated solid in model coordinates."""
+    shape = element.Shape.copy()
     if not shape.Solids or _volume(shape) <= 0:
-        raise ValueError(f"{wall.Label} has no valid solid wall geometry.")
+        raise ValueError(f"{element.Label} has no valid solid geometry.")
 
-    parent_to_model = wall.getGlobalPlacement().multiply(wall.Placement.inverse())
+    parent_to_model = element.getGlobalPlacement().multiply(element.Placement.inverse())
     shape.Placement = parent_to_model.multiply(shape.Placement)
     return shape
 

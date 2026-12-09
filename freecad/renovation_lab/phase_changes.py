@@ -8,7 +8,7 @@ import Part
 
 from .geometry import WALL_TYPES, compare_shapes, model_shape
 from .lifecycle import is_phase, phase_members
-from .opening import _hosted_objects, _placed, _wall_frame
+from .opening import _hosted_objects, _placed, _wall_frame, wall_cutter
 from .window_version import _original, _phase_order, _show_wall_openings, window_versions
 
 
@@ -45,7 +45,7 @@ def change_window(selected):
     elif getattr(selected, "IfcType", None) in WALL_TYPES:
         candidates = _hosted_objects(selected)
         candidates.extend(obj.ChangeWindow for obj in selected.InList if getattr(obj, "AfterWall", None) == selected
-                          and getattr(getattr(obj, "ChangeWindow", None), "RemovedWindow", None))
+                          and _is_removal(getattr(obj, "ChangeWindow", None)))
     else:
         candidates = [selected]
     windows = []
@@ -67,8 +67,9 @@ def _has_comparison_inputs(result):
     if _is_opening_action(after):
         if not (result.BeforeWall and result.AfterWall and is_phase(phase) and after.LifecyclePhase == phase):
             return False
-        if getattr(after, "RemovedWindow", None):
-            return bool(before and before.Hosts == [result.BeforeWall] and (before.Base or before.CloneOf))
+        if _is_removal(after):
+            cutter = wall_cutter(before)
+            return bool(cutter and cutter.Hosts == [result.BeforeWall] and (cutter.Base or cutter.CloneOf))
         if after_opening := getattr(after, "FillsOpening", None):
             return bool(after.Base and after_opening.Hosts == [result.AfterWall])
         return bool(after.Base and after.Hosts == [result.AfterWall])
@@ -176,16 +177,18 @@ def _action_cut(result, demolition):
     target = result.ChangeWindow
     if getattr(target, "FillsOpening", None):
         return None
-    if getattr(target, "RemovedWindow", None) and (demolition or target.RetainedOpening):
+    if _is_removal(target) and (demolition or (not getattr(target, "RemovedOpening", None)
+            and (target.RetainedOpening or getattr(result.PreviousWindow, "FillsOpening", None)))):
         return None
-    window = target if demolition else result.PreviousWindow
+    window = target if demolition else wall_cutter(result.PreviousWindow)
     host = result.AfterWall if demolition else result.BeforeWall
     return window.Proxy.getSubVolume(window, host=host) if window else None
 
 
 def _work_owner(result):
     target = result.ChangeWindow
-    return _original(getattr(target, "RemovedWindow", None) or target).Name, target.Name
+    source = getattr(target, "RemovedOpening", None) or getattr(target, "RemovedWindow", None) or target
+    return _original(source).Name, target.Name
 
 
 def _opening_work(result, difference, *, demolition):
@@ -415,8 +418,12 @@ def ensure_phase_change(window):
     return result
 
 
+def _is_removal(obj):
+    return bool(getattr(obj, "RemovedWindow", None) or getattr(obj, "RemovedOpening", None))
+
+
 def _is_opening_action(obj):
-    return bool(getattr(obj, "RemovedWindow", None) or
+    return bool(_is_removal(obj) or
                 (getattr(obj, "FillsOpening", None) and not getattr(obj, "LifecycleRetained", False)) or
                 (getattr(obj, "LifecycleOpening", False) and not getattr(obj, "FormerFilling", None)))
 
@@ -461,6 +468,16 @@ def preview_solids(result):
     solids = {obj.ChangePreviewShape: obj for obj in result.InList
               if getattr(obj, "ChangeComparison", None) == result}
     return [solids[prop] for prop in PREVIEW_COLORS if prop in solids]
+
+
+def remove_comparison(result):
+    from .drawing import hide_deleted_phase_elevation
+
+    doc = result.Document
+    hide_deleted_phase_elevation(result)
+    for solid in preview_solids(result):
+        doc.removeObject(solid.Name)
+    doc.removeObject(result.Name)
 
 
 def _label_change_result(result):

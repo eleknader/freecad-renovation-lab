@@ -10,8 +10,10 @@ DEVELOPMENT = os.environ.get("RENOVATION_DEV") == "1"
 RELOAD_COMMAND = "RenovationLab_ReloadCode"
 LIFECYCLE_COMMANDS = (
     "RenovationLab_CreatePhase", "RenovationLab_PhaseProperties", "RenovationLab_AssignObjectsToPhase",
+    "RenovationLab_AddElementsInPhase", "RenovationLab_ChangeElementInPhase", "RenovationLab_RemoveElementsInPhase",
     "RenovationLab_CreateWindowVersion", "RenovationLab_SetActivePhase", "RenovationLab_MoveWallHistory",
     "RenovationLab_AddOpeningInPhase", "RenovationLab_FitWindowInPhase", "RenovationLab_RemoveWindowInPhase",
+    "RenovationLab_FillOpeningInPhase",
     "RenovationLab_ShowPhaseSummary", "RenovationLab_ShowPhaseChanges", "RenovationLab_ExportPhase",
 )
 if DEVELOPMENT:
@@ -73,12 +75,16 @@ class LifecycleMenu:
 Gui.addCommand("RenovationLab_CreatePhase", CommandBinding("CreatePhase"))
 Gui.addCommand("RenovationLab_PhaseProperties", CommandBinding("PhaseProperties"))
 Gui.addCommand("RenovationLab_AssignObjectsToPhase", CommandBinding("AssignObjectsToPhase"))
+Gui.addCommand("RenovationLab_AddElementsInPhase", CommandBinding("AddElementsInPhase"))
+Gui.addCommand("RenovationLab_ChangeElementInPhase", CommandBinding("ChangeElementInPhase"))
+Gui.addCommand("RenovationLab_RemoveElementsInPhase", CommandBinding("RemoveElementsInPhase"))
 Gui.addCommand("RenovationLab_CreateWindowVersion", CommandBinding("CreateWindowVersion"))
 Gui.addCommand("RenovationLab_SetActivePhase", CommandBinding("SetActivePhase"))
 Gui.addCommand("RenovationLab_MoveWallHistory", CommandBinding("MoveWallHistory"))
 Gui.addCommand("RenovationLab_AddOpeningInPhase", CommandBinding("AddOpeningInPhase"))
 Gui.addCommand("RenovationLab_FitWindowInPhase", CommandBinding("FitWindowInPhase"))
 Gui.addCommand("RenovationLab_RemoveWindowInPhase", CommandBinding("RemoveWindowInPhase"))
+Gui.addCommand("RenovationLab_FillOpeningInPhase", CommandBinding("FillOpeningInPhase"))
 Gui.addCommand("RenovationLab_ShowPhaseSummary", CommandBinding("ShowPhaseSummary"))
 Gui.addCommand("RenovationLab_ShowPhaseChanges", CommandBinding("ShowPhaseChanges"))
 Gui.addCommand("RenovationLab_CreateChangeDrawing", CommandBinding("CreateChangeDrawing"))

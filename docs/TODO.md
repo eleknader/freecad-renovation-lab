@@ -2,11 +2,11 @@
 
 ## Current starting point
 
-Renovation Lab works inside FreeCAD's **BIM** workbench. It supports named phases, editable versions of hosted windows, wall-opening change previews, phase quantity summaries and IFC4.3 snapshots. The lifecycle commands can add an empty opening, fit a window to it in a later phase and remove a wall-cutting window while keeping or closing its aperture. [Current workflow](lifecycle-workflow.md)
+Renovation Lab works inside FreeCAD's **BIM** workbench. It supports named phases, editable versions of hosted windows, wall-opening change previews, phase quantity summaries and IFC4.3 snapshots. The lifecycle commands can add and close rectangular openings, fit windows in them, and remove windows while keeping or closing their apertures. [Current workflow](lifecycle-workflow.md)
 
-The first implementation covers windows and standalone rectangular openings in supported straight, single-layer walls using stock FreeCAD BIM. SketchArch is an optional integration for sketch-driven hosts. Use the same lifecycle rules for both and extend them to other BIM elements as their modelling operations are added.
+The stock BIM workflow covers openings and independent walls, slabs, structural elements and trusses. It records additions, geometry revisions and removals. Extend the same rules to dependent assemblies and to the optional SketchArch integration for sketch-driven hosts.
 
-Complete the stock BIM window workflow by supporting removal of a window fitted into a separate opening. Continue with active-phase highlighting and context-menu access. Run an early read-only SketchArch compatibility check in parallel. Add the optional toolbar and finish its icons after the lifecycle workflow passes its acceptance tests. Add phase completion and scenarios after the linear workflow is stable.
+Continue with active-phase highlighting and context-menu access. Run an early read-only SketchArch compatibility check in parallel. Add the optional toolbar and finish its icons after the lifecycle workflow passes its acceptance tests. Add phase completion and scenarios after the linear workflow is stable.
 
 ## 1. Active phase and model tree
 
@@ -30,14 +30,16 @@ Use **BIM → Manage → Lifecycle** as the main entry point. Add a **Lifecycle*
 | **Delete Phase…** | Phase row | Show the affected versions, drawings and dependent later phases before confirming. Recompute surviving states. If the active phase is deleted, activate the nearest preceding phase or **Original**. |
 | **Add Opening in Phase…** | Supported wall | Create an empty BIM opening in the wall version for the selected phase. Enter dimensions and wall-relative offsets. |
 | **Fit Window in Phase…** | Empty lifecycle opening | Select the aperture from its current or earlier phase. The Manage command prepares the target wall version when needed and installs a native fixed window in the existing cut. |
-| **Create in Phase…** | Supported BIM host | Extend the opening workflow to native interactive placement and other BIM element types. Prepare the host in the target phase before attaching new geometry. |
+| **Add Elements in Phase…** | Newly modelled BIM elements | Record the phase in which the selected elements first exist. |
+| **Change Element in Phase…** | Current element and an independently modelled revision | Continue the same element history with the revised geometry. |
+| **Remove Elements in Phase…** | Current BIM elements | End the selected element lifetimes while preserving the previous states. |
 | **Create Window Version…** | Supported existing window | Create or select the editable version in the target phase. Change dimensions and other supported properties in the native **Data** panel. |
-| **Remove Window in Phase…** | Window present in the preceding wall state | Schedule the window's removal and choose **Keep Opening** or **Fill Opening**. The command supports windows that cut the wall directly. Extend it to windows installed in a separate opening. |
-| **Fill Opening in Phase…** | Empty opening | End the opening in the target phase and record the wall material added. |
+| **Remove Window in Phase…** | Window present in the preceding wall state | Schedule removal of a wall-cutting or fitted window and choose **Keep Opening** or **Fill Opening**. |
+| **Fill Opening in Phase…** | Opening present in the preceding wall state | Close the opening, remove any inherited filling and record the wall material added. |
 | **Move Wall in All Phases…** | Versioned wall | Show the affected phases and apply the requested translation to the wall versions and their hosted windows in one Undo step. |
 | **Phase Summary…** | Phase row | Open quantities for the selected phase. Link each quantity row to its source object. The toolbar entry opens the active phase. |
 | **Show Phase Changes** | Changed window, opening or comparison row | Show the corresponding demolition and infill geometry. Offer to activate its phase if it differs from the current view. |
-| **Export Wall Phase to IFC…** | Supported wall or its window | Ask which wall state to export. Existing single-wall snapshots cover empty openings, installed windows and removed wall-cutting windows. Extend the checks to removal of an installed window and then to multiple hosts. |
+| **Export Wall Phase to IFC…** | Supported wall or its window | Ask which wall state to export. Single-wall snapshots cover empty openings, installed and removed windows, and closed openings. Extend the checks to multiple hosts. |
 
 - [ ] Limit the first context-menu implementation to single-object modelling actions. Show only applicable commands in the context menu. Use the main menu's enabled state for commands that require a particular selection.
 - [ ] Add **Phase Created** and **Phase Removed** under **Data → Lifecycle**. Link to phases by identity so renaming a phase preserves references. Property edits use the same validation as the commands. Existing models use **Original** for elements without creation information.
@@ -57,7 +59,9 @@ Use **BIM → Manage → Lifecycle** as the main entry point. Add a **Lifecycle*
 - [ ] Resolve the wall state from openings that exist in the requested phase. Record window installation and removal as object work even when wall quantities are zero. Count shared wall material once and link each quantity to the affected object.
 - [ ] Treat a correction to an earlier state, an edit to the same element in a later phase and a physical replacement as distinct operations. Recompute inherited geometry and quantities after a correction. Preserve later explicit edits and check dependencies before removing or moving an event. A replacement ends the previous element's lifetime and starts a new element's lifetime while retaining the existing opening when appropriate.
 - [x] Verify that an opening keeps its identity when a later phase fits a window. The IFC4.3 snapshot adds a fill relationship, and subsequent snapshots retain the window identity.
-- [ ] Verify IFC4.3 export and Native IFC reimport after removing that fitted window. Check both the retained-aperture and wall-infill outcomes.
+- [x] Verify IFC4.3 snapshots after removing a fitted window. Check both the retained-aperture and wall-infill outcomes.
+- [x] Verify partition relocation, wall and slab extensions, addition of native trusses and like-for-like floor replacement.
+- [ ] Extend element histories to joined or hosted assemblies. Define the mapping of element lifetimes and version identities in multi-element IFC export.
 
 ## 5. Optional SketchArch integration
 

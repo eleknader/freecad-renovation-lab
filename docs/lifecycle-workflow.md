@@ -16,10 +16,29 @@ To reposition a versioned wall, select the original or a phase version and use *
 
 1. Select the wall and choose **BIM → Manage → Lifecycle → Add Opening in Phase…**. Select a phase and enter the opening's width, height, distance from the wall's local left end and height above its base. The command creates an empty BIM opening in that phase's wall.
 2. Select an empty opening created with the lifecycle tools and choose **Fit Window in Phase…**. You can select the opening from an earlier phase. Choose the installation phase and enter a window name. The command prepares the wall version in the target phase as needed, fits a native fixed window to the existing cut and displays the window beneath the opening in the tree. Earlier states keep the aperture empty, and later states carry the installation forward.
-3. To remove a window that cuts its host wall directly, select the existing or retained window and choose **Remove Window in Phase…**. Select **Keep Opening** for an empty aperture or **Fill Opening** to add wall material. The window remains available in earlier phases.
-4. Use **Set Active Phase…** to inspect the result. **Phase Summary…** lists wall demolition and infill together with windows installed and removed. Each action can be undone and redone in one step.
+3. Select an existing or retained window and choose **Remove Window in Phase…**. The command works for windows that cut the wall directly and windows fitted into a separate opening. Choose **Keep Opening** to leave an empty aperture or **Fill Opening** to add wall material. The window remains available in earlier phases.
+4. To close an aperture directly, select its opening in the tree and choose **Fill Opening in Phase…**. If the opening has an inherited window, the same action removes that window. Select a phase after the opening was created.
+5. Use **Set Active Phase…** to inspect the result. **Phase Summary…** lists wall demolition and infill together with windows installed and removed. Each action can be undone and redone in one step.
 
 These commands support rectangular through-openings in straight, single-layer walls. The fixed window preset needs both aperture dimensions to exceed 100 mm. Record the work in chronological order for each wall. To remove an already edited window in the same phase, undo its edit first.
+
+Use the Lifecycle commands when the model should record work in a later phase. FreeCAD's **Delete** removes the selected model object. Deleting the source of a lifecycle opening also removes its carried versions and dependent fittings. Undo restores those objects together.
+
+## Add, change or remove building elements
+
+1. Model the existing building and create a named phase. For an addition or revision, use the standard BIM tools to model the new object with its own geometry inputs.
+2. Select the new objects and choose **BIM → Manage → Lifecycle → Add Elements in Phase…**. Select the existing objects and use **Remove Elements in Phase…** to record demolition. Each command accepts several objects at once.
+3. For an extension or other revision of the same element, select the current object first and its independently modelled revision second. Choose **Change Element in Phase…** and select a later phase. Use the same IFC type for both objects.
+4. Open **Set Active Phase…** to see which element version exists in each phase. The phase tree stores records linked to the native BIM objects, and later phases inherit the last recorded state.
+
+| Work | Lifecycle actions |
+| --- | --- |
+| Retain the main wall and relocate a partition | Remove the original partition and add the new partition in the same phase. Leave the main wall outside the work records. |
+| Extend a wall and install roof trusses | Record a wall revision with the extended geometry and add the trusses in the same phase. |
+| Extend a floor slab | Record a slab revision. The common volume is retained and the extension is added. |
+| Demolish and replace a floor | Record removal of the old floor and addition of the new one. The report counts both complete volumes even with identical geometry. |
+
+This workflow supports independent native BIM walls, slabs, structural elements and trusses with evaluated solids. Use the opening workflow for a wall with hosted windows or openings. Model revisions with separate sketches or base geometry. Each history accepts a single event per phase, entered chronologically. Deleting a work record or phase removes its history entries and leaves the authored BIM geometry in the document. Use Undo to restore the records.
 
 ## Review and document the work
 
@@ -40,11 +59,11 @@ Undo and Redo update the opening, change quantities and previews. Deleting a pha
 
 ## Review phase quantities
 
-Select a phase in the model tree and choose **BIM → Manage → Lifecycle → Phase Summary…**. The report shows demolition, infill and retained wall volumes in cubic metres. Expand a wall to review its opening changes. Double-click a row or use **Select in Model** to select its source in the model tree and inspect its **Data** properties. The report stays open while you work and updates after recompute, Undo and Redo.
+Select a phase in the model tree and choose **BIM → Manage → Lifecycle → Phase Summary…**. The report shows demolition, added and retained volumes in cubic metres. Added volume includes wall infill. Expand a wall to review its opening changes. Double-click a row or use **Select in Model** to select its source in the model tree and inspect its **Data** properties. The report stays open while you work and updates after recompute, Undo and Redo.
 
 The report compares the selected phase with the preceding lifecycle state, using the original geometry as the baseline for the first phase. It counts shared work once when two openings affect the same wall material. It counts retained volume once per compared wall. The quantities are independent of 3D visibility and the active display phase.
 
-If a wall comparison is unavailable, the report marks the totals as incomplete and excludes that wall. Hover over the unavailable row to read the reason. The report covers wall material affected by opening changes and counts installations and removals recorded by the lifecycle commands.
+If geometry or a comparison is unavailable, the report marks the totals as incomplete and excludes that work. Hover over the unavailable row to read the reason. The totals cover recorded work. Replacement is measured as whole-element demolition and addition when recorded as two separate operations.
 
 ## Worked check
 
@@ -59,6 +78,8 @@ To try fitting a window first, create an empty opening in an earlier phase and l
 
 Each IFC4.3 file contains one straight, single-layer wall with its rectangular through-openings and hosted windows. Each opening voids the wall through `IfcRelVoidsElement`. Installing a window in an existing aperture adds an `IfcRelFillsElement` relationship for the same opening identity. The wall, openings and retained windows keep their identities across snapshots. Replacement windows receive separate identities. The export writes typed `Status` values such as `EXISTING` and `NEW`. [IFC opening relationships](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcOpeningElement.htm) · [IFC element status](https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/PEnum_ElementStatus.htm)
 
+Building-element history currently lives in the FCStd document. Select the required native element versions for FreeCAD's standard IFC export. Automatic phase snapshots and lifecycle status mapping for multiple elements are future work.
+
 ## Run the regression checks
 
 On macOS with FreeCAD installed, run `bash scripts/freecad-dev.sh check` from the repository root. Set `FREECAD_APP` if FreeCAD is installed outside `/Applications/FreeCAD.app`.
@@ -69,7 +90,11 @@ The phase summary test checks opening links and totals across two walls, overlap
 
 The window fitting test checks an installation in a rotated wall, a separate empty aperture, phase visibility, Undo and Redo, inheritance, phase deletion and IFC snapshots. A successful run prints `FIT_WINDOW_CHECK_OK`.
 
+The removal test checks both window removal outcomes, direct closure of empty and occupied openings, wall quantities, IFC relationships, native Delete and restoration of inherited geometry after phase deletion. A successful run prints `FITTED_REMOVAL_CHECK_OK`.
+
+The building-element test checks a relocated partition, a wall extension with two trusses, a slab extension and a like-for-like floor replacement. It verifies phase visibility, quantities, saving and reopening, and Undo/Redo after phase deletion. A successful run prints `BIM_ELEMENT_HISTORY_CHECK_OK`.
+
 ## Next milestones
 
-1. **Lifecycle history.** Remove a window fitted to a separate opening in a later phase. Test keeping the aperture and closing it with wall material. Exercise corrections and additions in earlier phases and verify the resulting quantities and inherited geometry in later states.
-2. **Building-scale changes.** Extend the workflow to new and removed elements and material replacement. Use a SketchArch renovation model to verify wall joins, multi-segment hosts, phase-specific drawings and quantities, and IFC exchange across multiple hosts.
+1. **Lifecycle history.** Exercise corrections and additions in earlier phases and verify the resulting quantities and inherited geometry in later states. Extend aperture closure to material-specific and layered infill.
+2. **Building-scale coordination.** Use a SketchArch renovation model to verify wall joins, multi-segment hosts, layer-specific quantities and IFC exchange across multiple elements.

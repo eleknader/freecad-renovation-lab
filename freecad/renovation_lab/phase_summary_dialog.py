@@ -1,4 +1,4 @@
-"""Show a phase's wall quantities with links back to the BIM model tree."""
+"""Show a phase's quantities with links back to the BIM model tree."""
 
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -26,7 +26,7 @@ class PhaseSummaryDialog(QtWidgets.QDialog):
         layout.addWidget(self.status)
 
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderLabels(["Wall / opening change", "Demolition (m³)", "Infill (m³)", "Retained (m³)"])
+        self.tree.setHeaderLabels(["Element / work", "Demolition (m³)", "Added (m³)", "Retained (m³)"])
         header = self.tree.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
@@ -61,7 +61,8 @@ class PhaseSummaryDialog(QtWidgets.QDialog):
     slotUndoDocument = slotRedoDocument = slotDeletedDocument = slotRecomputedDocument
 
     def slotDeletedObject(self, obj):
-        if obj.Name == self.phase_name or "ChangeWindow" in obj.PropertiesList:
+        if (obj.Name == self.phase_name or "ChangeWindow" in obj.PropertiesList
+                or "LifecycleElementAction" in obj.PropertiesList):
             self.slotRecomputedDocument(obj.Document)
 
     def slotChangedObject(self, obj, prop):
@@ -89,19 +90,20 @@ class PhaseSummaryDialog(QtWidgets.QDialog):
 
         self.setWindowTitle(f"Phase Summary — {phase.Label}")
         report = phase_summary(phase)
-        has_unavailable = any(row.status for row in report.walls)
-        has_totals = not report.walls or any(not row.status for row in report.walls)
+        rows = (*report.walls, *report.elements)
+        has_unavailable = any(row.status for row in rows)
+        has_totals = not rows or any(not row.status for row in rows)
         demolition, infill, retained = (_format_m3(value) if has_totals else "—" for value in (
             report.demolition_m3, report.infill_m3, report.retained_m3))
         self.totals.setText(
-            f"Demolition  {demolition} m³     Infill  {infill} m³     Retained  {retained} m³"
+            f"Demolition  {demolition} m³     Added  {infill} m³     Retained  {retained} m³"
             + (f"     Windows removed  {report.windows_removed}" if report.windows_removed else "")
             + (f"     Windows installed  {report.windows_installed}" if report.windows_installed else "")
         )
         if has_unavailable:
             self.status.setText("Incomplete totals. Hover over the unavailable rows for details.")
-        elif not report.walls:
-            self.status.setText("This phase has no wall-opening changes.")
+        elif not rows:
+            self.status.setText("This phase has no recorded work.")
         else:
             self.status.setText("Double-click a row to select its source in the model tree.")
 
@@ -120,6 +122,12 @@ class PhaseSummaryDialog(QtWidgets.QDialog):
                               (_format_m3(opening.demolition_m3), _format_m3(opening.infill_m3)),
                               opening.status, selected_name)
             item.setExpanded(True)
+
+        for element in report.elements:
+            numbers = tuple(_format_m3(value) for value in (element.demolition_m3, element.infill_m3,
+                                                            element.retained_m3))
+            self._row(self.tree, element.event.Label, element.after or element.before or element.event,
+                      numbers, element.status, selected_name)
 
     def _row(self, parent, label, target, quantities, status, selected_name):
         numbers = ("—",) * len(quantities) if status else quantities

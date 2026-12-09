@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<package format="1">
-  <name>Renovation Lab</name>
-  <description>Opening modification and phase comparison tools for FreeCAD's BIM workbench.</description>
-  <version>0.1.0</version>
-  <content>
-    <other/>
-  </content>
-</package>

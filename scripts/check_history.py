@@ -826,6 +826,203 @@ def check_window_fitting():
     print("FIT_WINDOW_CHECK_OK")
 
 
+def check_fitted_removal_and_closure():
+    import Arch
+    import ifcopenshell
+
+    from freecad.renovation_lab.opening import _hosted_objects, opening_fillings
+    from freecad.renovation_lab.phase_openings import add_opening, fill_opening, fit_window, remove_window
+
+    doc = App.newDocument("FittedWindowRemoval")
+    doc.UndoMode = 1
+    try:
+        wall = Arch.makeWall(length=5000, width=200, height=3000, align="Center")
+        doc.recompute()
+        early = create_phase(doc, "First aperture", "1980")
+        install = create_phase(doc, "Installation", "2000")
+        removal = create_phase(doc, "Removal and infill", "2005")
+        first = add_opening(wall, early, width=1200, height=1000, left=1000, sill=800)
+        fitted = fit_window(first, install)
+        second = add_opening(wall, install, name="Opening 2", width=1200, height=1000, left=3200, sill=800)
+
+        for selected, close in ((fitted, False), (fitted, True), (fitted.FillsOpening, True), (second, True)):
+            removes_window = selected != second
+            record = (remove_window(fitted, removal, keep_opening=not close) if selected == fitted
+                      else fill_opening(selected, removal))
+            result = phase_change_result(record)
+            host = result.AfterWall
+            report = phase_summary(removal)
+            assert report.windows_removed == int(removes_window) and not report.walls[0].status
+            check_close(report.infill_m3, 0.240 if close else 0)
+            check_close(report.demolition_m3, 0)
+            assert len(_hosted_objects(host)) == (1 if close else 2)
+            assert sum(len(opening_fillings(obj)) for obj in _hosted_objects(host)) == int(not removes_window)
+            assert opening_fillings(fitted.FillsOpening) == [fitted]
+            doc.undo()
+            doc.recompute()
+            assert not phase_summary(removal).walls
+
+        remove_window(fitted, removal, keep_opening=True)
+        closed = fill_opening(second, removal)
+        check_close(phase_summary(removal).infill_m3, 0.240)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Phase.ifc"
+            export_window_phase(wall, install, path)
+            before = ifcopenshell.open(str(path))
+            filled, = before.by_type("IfcRelFillsElement")
+            export_window_phase(wall, removal, path)
+            after = ifcopenshell.open(str(path))
+            aperture, = after.by_type("IfcOpeningElement")
+            assert aperture.GlobalId == filled.RelatingOpeningElement.GlobalId
+            assert not after.by_type("IfcRelFillsElement")
+
+        later = create_phase(doc, "Further work", "2010")
+        third = add_opening(wall, later, width=450, height=500, left=2500, sill=800)
+        doc.openTransaction("Delete removal phase")
+        doc.removeObject(removal.Name)
+        doc.recompute()
+        doc.commitTransaction()
+        surviving = _hosted_objects(third.Hosts[0])
+        assert len(surviving) == 3 and sum(len(opening_fillings(obj)) for obj in surviving) == 1
+        assert not phase_summary(later).walls[0].status
+        doc.undo()
+        doc.recompute()
+        assert len(_hosted_objects(third.Hosts[0])) == 2 and phase_change_result(closed).InfillVolume.Value > 0
+
+        for obj in (fitted, first):
+            name, profile = obj.Name, obj.Base.Name
+            doc.openTransaction("Delete native object")
+            doc.removeObject(name)
+            doc.recompute()
+            doc.commitTransaction()
+            assert not doc.getObject(name) and not doc.getObject(profile)
+            assert all(item.isValid() for item in doc.Objects)
+            assert not any(row.status for row in phase_summary(install).walls)
+            doc.undo()
+            doc.recompute()
+            assert doc.getObject(name) and doc.getObject(profile) and opening_fillings(fitted.FillsOpening) == [fitted]
+    finally:
+        App.closeDocument(doc.Name)
+    print("FITTED_REMOVAL_CHECK_OK")
+
+
+def build_element_history(doc):
+    import Arch
+    import Draft
+
+    from freecad.renovation_lab.element_history import ADD, CHANGE, REMOVE, record_element_work
+
+    def wall(label, length, x, y, angle=0):
+        obj = Arch.makeWall(length=length, width=200, height=2800)
+        obj.Label = label
+        obj.Placement = App.Placement(App.Vector(x, y, 0), App.Rotation(App.Vector(0, 0, 1), angle))
+        return obj
+
+    def slab(label, length, x, y, height, z=0):
+        obj = Arch.makeStructure(length=length, width=3000, height=height)
+        obj.Label, obj.IfcType = label, "Slab"
+        obj.Placement = App.Placement(App.Vector(x, y, z), App.Rotation())
+        return obj
+
+    main_wall = wall("Main wall retained", 9000, 4500, 0)
+    partition = wall("Old partition", 1800, 1800, 2000, 90)
+    new_partition = wall("New partition", 1800, 3200, 2000, 90)
+    side_wall = wall("Exterior wall", 4000, 2000, 5000)
+    long_wall = wall("Exterior wall extended", 6000, 3000, 5000)
+    old_slab = slab("Concrete slab", 4000, 2000, 3450, 200, -200)
+    new_slab = slab("Concrete slab extended", 6000, 3000, 3450, 200, -200)
+    old_floor = slab("Old floor", 3000, 1500, 1500, 100, -100)
+    new_floor = slab("New floor", 3000, 1500, 1500, 100, -100)
+    trusses = []
+    for x in (4800, 5700):
+        line = Draft.make_line(App.Vector(x, 0, 2800), App.Vector(x, 5000, 2800))
+        truss = Arch.makeTruss(line)
+        truss.Label = f"Roof truss at {x} mm"
+        truss.HeightStart, truss.HeightEnd = 450, 1200
+        truss.StrutWidth, truss.StrutHeight, truss.RodSize = 45, 95, 35
+        line.Visibility = False
+        trusses.append(truss)
+    doc.recompute()
+    relocation = create_phase(doc, "Relocate partition")
+    extension = create_phase(doc, "Extend wall and slab")
+    replacement = create_phase(doc, "Replace floor")
+    record_element_work([partition], relocation, REMOVE)
+    record_element_work([new_partition], relocation, ADD)
+    record_element_work([side_wall, long_wall], extension, CHANGE)
+    record_element_work([old_slab, new_slab], extension, CHANGE)
+    record_element_work(trusses, extension, ADD)
+    record_element_work([old_floor], replacement, REMOVE)
+    record_element_work([new_floor], replacement, ADD)
+    return (relocation, extension, replacement), (
+        main_wall, partition, new_partition, side_wall, long_wall, old_slab,
+        new_slab, old_floor, new_floor, *trusses,
+    )
+
+
+def check_element_history():
+    from freecad.renovation_lab.element_history import CHANGE, REMOVE, element_action_phases
+    from freecad.renovation_lab.geometry import element_shape
+
+    doc = App.newDocument("BuildingRenovation")
+    doc.UndoMode = 1
+    try:
+        (relocation, extension, replacement), objects = build_element_history(doc)
+        main, partition, new_partition, side, long, slab, new_slab, floor, new_floor, *trusses = objects
+        show_window_phase(doc, None)
+        assert all(obj.Visibility for obj in (main, partition, side, slab, floor))
+        assert not any(obj.Visibility for obj in (new_partition, long, new_slab, new_floor, *trusses))
+        show_window_phase(doc, relocation)
+        report = phase_summary(relocation)
+        assert not partition.Visibility and new_partition.Visibility and main.Visibility
+        check_close(report.demolition_m3, 1.008)
+        check_close(report.infill_m3, 1.008)
+        show_window_phase(doc, extension)
+        report = phase_summary(extension)
+        assert not side.Visibility and long.Visibility and not slab.Visibility and new_slab.Visibility
+        assert all(truss.Visibility for truss in trusses)
+        assert len(report.elements) == 4 and not any(work.status for work in report.elements)
+        check_close(report.demolition_m3, 0)
+        check_close(report.infill_m3, 1.12 + 1.20 + sum(element_shape(truss).Volume for truss in trusses) / 1e9)
+        check_close(report.retained_m3, 2.24 + 2.40)
+        show_window_phase(doc, replacement)
+        report = phase_summary(replacement)
+        assert main.Visibility and not floor.Visibility and new_floor.Visibility and long.Visibility
+        check_close(report.demolition_m3, 0.9)
+        check_close(report.infill_m3, 0.9)
+        check_close(report.retained_m3, 0)
+        assert not element_action_phases([floor], REMOVE)
+        assert not element_action_phases([long, side], CHANGE)
+
+        with TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "Building Renovation.FCStd")
+            phase_names = [phase.Name for phase in (extension, replacement)]
+            names = [obj.Name for obj in (side, long, slab, new_slab, floor, new_floor, *trusses)]
+            doc.saveAs(path)
+            App.closeDocument(doc.Name)
+            doc = App.openDocument(path)
+            doc.UndoMode = 1
+            doc.recompute()
+            extension, replacement = [doc.getObject(name) for name in phase_names]
+            side, long, slab, new_slab, floor, new_floor, *trusses = [doc.getObject(name) for name in names]
+            assert not floor.Visibility and new_floor.Visibility and long.Visibility
+            check_close(phase_summary(replacement).infill_m3, 0.9)
+
+        doc.openTransaction("Delete extension phase")
+        doc.removeObject(extension.Name)
+        doc.recompute()
+        doc.commitTransaction()
+        assert side.Visibility and slab.Visibility and not long.Visibility and not new_slab.Visibility
+        assert not any(truss.Visibility for truss in trusses)
+        doc.undo()
+        assert not side.Visibility and not slab.Visibility and long.Visibility and new_slab.Visibility
+        assert all(truss.Visibility for truss in trusses)
+        doc.redo()
+        assert side.Visibility and slab.Visibility and not long.Visibility and not new_slab.Visibility
+    finally:
+        App.closeDocument(doc.Name)
+    print("BIM_ELEMENT_HISTORY_CHECK_OK")
+
+
 def main():
     qt_application = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     reference = App.openDocument(os.environ["RENOVATION_REFERENCE_MODEL"])
@@ -899,6 +1096,8 @@ def main():
     check_phase_summary()
     check_phase_openings()
     check_window_fitting()
+    check_fitted_removal_and_closure()
+    check_element_history()
     qt_application.processEvents()
     print("OPENING_HISTORY_CHECK_OK")
 

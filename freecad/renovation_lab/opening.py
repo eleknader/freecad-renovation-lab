@@ -65,6 +65,16 @@ def opening_fillings(opening):
     return [obj for obj in opening.InList if getattr(obj, "FillsOpening", None) == opening]
 
 
+def wall_cutter(element):
+    return getattr(element, "FillsOpening", None) or element
+
+
+def wall_opening_objects(wall):
+    for opening in _hosted_objects(wall):
+        yield opening
+        yield from opening_fillings(opening)
+
+
 def _set_filled_opening(window, opening):
     _property(window, "Link", "FillsOpening", opening)
     window.setEditorMode("FillsOpening", 1)
@@ -92,6 +102,8 @@ def can_select(obj):
 
 def resolve(selected, *, allow_other_windows=False):
     """Resolve the target and verify the cuts in its native wall."""
+    from .element_history import manages_element
+
     operation = getattr(selected, "RenovationOperation", None)
     if "OriginalOpening" in selected.PropertiesList:
         operation = selected
@@ -111,6 +123,8 @@ def resolve(selected, *, allow_other_windows=False):
     if kind not in OPENING_TYPES or len(getattr(selected, "Hosts", [])) != 1:
         raise ValueError("Select one BIM opening or window hosted by one wall.")
     wall, = selected.Hosts
+    if manages_element(wall):
+        raise ValueError("This host has independent element history. Select a wall with dedicated opening history.")
     _validate_wall(wall)
     others = tuple(obj for obj in _hosted_objects(wall) if obj != selected)
     if others and not (allow_other_windows and kind == "Window"):

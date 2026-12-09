@@ -108,7 +108,8 @@ def _refresh_phase_members(phase, members):
              and getattr(host, "LifecycleSource", None) and _can_group_host(host, phase)]
     for host in hosts:
         _switch_to_hidden_phase_link(host, phase)
-    removals = [obj for obj in members if getattr(obj, "RemovedWindow", None)]
+    removals = [obj for obj in members if getattr(obj, "RemovedWindow", None)
+                or getattr(obj, "RemovedOpening", None)]
     for removal in removals:
         _switch_to_hidden_phase_link(removal, phase)
     group = [*phase.Group, *(obj for obj in (*hosts, *removals) if obj not in phase.Group)]
@@ -154,15 +155,41 @@ def _refresh_members(doc):
 class MembershipObserver:
     def slotDeletedObject(self, obj):
         doc = obj.Document
-        if (doc.Restoring or doc.Transacting or doc.Name in _refreshing_documents
-                or not is_phase(obj)):
+        if doc.Restoring or doc.Transacting or doc.Name in _refreshing_documents:
             return
+        if is_phase(obj):
+            self._delete_phase(obj)
+        elif is_phase(getattr(obj, "LifecyclePhase", None)):
+            from .opening import wall_cutter
+            from .phase_openings import _is_lifecycle_opening, delete_lifecycle_opening_object
+
+            if (_is_lifecycle_opening(obj) or getattr(obj, "FillsOpening", None)
+                    and _is_lifecycle_opening(wall_cutter(obj))):
+                _refreshing_documents.add(doc.Name)
+                try:
+                    delete_lifecycle_opening_object(obj)
+                finally:
+                    _refreshing_documents.remove(doc.Name)
+        else:
+            from .element_history import cleanup_element_history
+
+            _refreshing_documents.add(doc.Name)
+            try:
+                cleanup_element_history(obj)
+            finally:
+                _refreshing_documents.remove(doc.Name)
+
+    @staticmethod
+    def _delete_phase(obj):
+        from .element_history import cleanup_element_history
         from .window_version import remove_phase_versions
 
+        doc = obj.Document
         # FreeCAD signals removal before clearing links. Keep the cleanup in the
         # native Delete transaction so the phase and its data undo together.
         _refreshing_documents.add(doc.Name)
         try:
+            cleanup_element_history(obj)
             remove_phase_versions(obj)
             node = _member_node(obj)
             if node is not None and all(parent == obj for parent in node.InList):
@@ -254,11 +281,13 @@ def create_phase(doc, name, effective_date="", description=""):
 
 def assign_phase(doc, objects, phase):
     """Assign selected BIM elements, or clear their phase to mark them as original."""
+    from .element_history import manages_element
+
     if phase is not None and (phase.Document != doc or not is_phase(phase)):
         raise ValueError("Select a phase from this document.")
     if not objects or any(obj.Document != doc or not is_bim_element(obj) for obj in objects):
         raise ValueError("Select native BIM elements in this document.")
-    if any(getattr(obj, "LifecycleSource", None) or getattr(obj, "FillsOpening", None)
+    if any(manages_element(obj) or getattr(obj, "LifecycleSource", None) or getattr(obj, "FillsOpening", None)
            or getattr(obj, "LifecycleOpening", False) for obj in objects):
         raise ValueError("A phase version belongs to the phase in which it was created.")
     doc.openTransaction("Assign Lifecycle Phase")
@@ -271,6 +300,7 @@ def assign_phase(doc, objects, phase):
 
 
 def _set_membership(doc, objects, phase):
+    already_refreshing = doc.Name in _refreshing_documents
     _refreshing_documents.add(doc.Name)
     try:
         for obj in objects:
@@ -278,13 +308,15 @@ def _set_membership(doc, objects, phase):
                 if phase is None:
                     continue
                 generated = (getattr(obj, "LifecycleSource", None) or getattr(obj, "LifecycleOpening", False)
-                             or getattr(obj, "RemovedWindow", None) or getattr(obj, "FillsOpening", None))
+                             or getattr(obj, "RemovedWindow", None) or getattr(obj, "RemovedOpening", None)
+                             or getattr(obj, "FillsOpening", None))
                 link_type = "App::PropertyLinkHidden" if generated else "App::PropertyLink"
                 obj.addProperty(link_type, "LifecyclePhase", "Lifecycle", PHASE_LINK_DESCRIPTION)
             if obj.LifecyclePhase != phase:
                 obj.LifecyclePhase = phase
     finally:
-        _refreshing_documents.remove(doc.Name)
+        if not already_refreshing:
+            _refreshing_documents.remove(doc.Name)
     _refresh_members(doc)
 
 

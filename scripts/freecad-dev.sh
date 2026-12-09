@@ -30,13 +30,15 @@ fi
 mkdir -p "$profile/Mod"
 profile="$(cd -- "$profile" && pwd -P)"
 module_link="$profile/Mod/RenovationLab"
-if [[ -L "$module_link" && "$(readlink "$module_link")" == "$workspace/addon" ]]; then
+if [[ -L "$module_link" && "$(readlink "$module_link")" == "$workspace" ]]; then
     :
+elif [[ -L "$module_link" && "$(readlink "$module_link")" == "$workspace/addon" ]]; then
+    ln -sfn "$workspace" "$module_link"
 elif [[ -e "$module_link" || -L "$module_link" ]]; then
     printf 'Development module path is already in use: %s\n' "$module_link" >&2
     exit 1
 else
-    ln -s "$workspace/addon" "$module_link"
+    ln -s "$workspace" "$module_link"
 fi
 
 export FREECAD_USER_HOME="$profile"
@@ -77,7 +79,8 @@ printf '%s\n' "$output"
 if [[ "$output" != *"RENOVATION_CHECK_OK"* || "$output" != *"MODIFY_OPENING_CHECK_OK"* ||
       "$output" != *"OPENING_HISTORY_CHECK_OK"* || "$output" != *"FULL_HOST_EXCHANGE_CHECK_OK"* ||
       "$output" != *"PHASE_SUMMARY_CHECK_OK"* || "$output" != *"PHASE_OPENINGS_CHECK_OK"* ||
-      "$output" != *"FIT_WINDOW_CHECK_OK"* ]]; then
+      "$output" != *"FIT_WINDOW_CHECK_OK"* || "$output" != *"FITTED_REMOVAL_CHECK_OK"* ||
+      "$output" != *"BIM_ELEMENT_HISTORY_CHECK_OK"* ]]; then
     printf 'The FreeCAD checks did not finish successfully.\n' >&2
     exit 1
 fi

@@ -8,11 +8,14 @@ import FreeCAD as App
 from .geometry import WALL_TYPES, compare_shapes, model_shape
 from .lifecycle import _set_membership, is_phase, phase_members, phases
 from .opening import (OPENING_TYPE, _hosted_objects, _set_filled_opening, _wall_geometry,
-                      make_rectangular_wall, opening_fillings, resolve)
+                      make_rectangular_wall, opening_fillings, resolve, wall_cutter, wall_opening_objects)
 
 
 def can_version_window(window):
-    return getattr(window, "IfcType", None) == "Window" and len(getattr(window, "Hosts", ())) == 1
+    from .element_history import manages_element
+
+    return (getattr(window, "IfcType", None) == "Window" and len(window.Hosts) == 1
+            and not manages_element(window.Hosts[0]))
 
 
 def _original(obj):
@@ -90,6 +93,7 @@ def show_window_phase(doc, phase):
 
 
 def _show_window_phase(doc, phase):
+    from .element_history import show_element_phase
     from .phase_changes import hide_phase_previews
 
     hide_phase_previews(doc)
@@ -102,6 +106,7 @@ def _show_window_phase(doc, phase):
         for wall in versions:
             wall.Visibility = wall == active
             _show_wall_openings(wall, wall == active)
+    show_element_phase(doc, phase)
 
 
 def _show_wall_openings(wall, visible):
@@ -117,13 +122,12 @@ def _show_wall_openings(wall, visible):
 
 def remove_phase_versions(phase):
     """Remove the native versions and generated geometry owned by a deleted phase."""
-    from .drawing import hide_deleted_phase_elevation
-    from .phase_changes import _is_opening_action, previous_window, preview_solids
+    from .phase_changes import _is_opening_action, _is_removal, previous_window, remove_comparison
 
     doc = phase.Document
     versions = [obj for obj in phase_members(phase) if "LifecycleSource" in obj.PropertiesList
                 or getattr(obj, "LifecycleOpening", False) or getattr(obj, "RemovedWindow", None)
-                or getattr(obj, "FillsOpening", None)]
+                or getattr(obj, "FillsOpening", None) or getattr(obj, "RemovedOpening", None)]
     opening_sources = {obj for obj in versions if getattr(obj, "LifecycleOpening", False)}
     versions.extend(obj for obj in doc.Objects if getattr(obj, "LifecycleSource", None) in opening_sources
                     and obj not in versions)
@@ -136,9 +140,14 @@ def remove_phase_versions(phase):
     sources = {window.LifecycleSource for window in windows
                if can_version_window(getattr(window, "LifecycleSource", None))}
     comparisons = [obj for obj in doc.Objects if "ChangeWindow" in obj.PropertiesList]
+    dependent_removals = [obj.ChangeWindow for obj in comparisons if obj.ChangeWindow not in versions
+                          and (getattr(obj.ChangeWindow, "RemovedOpening", None) in versions
+                               or (getattr(obj.ChangeWindow, "RemovedWindow", None) in windows
+                                   and not getattr(obj.ChangeWindow, "RemovedOpening", None)))]
+    versions.extend(dict.fromkeys(dependent_removals))
     owned = [obj for obj in comparisons if obj.TargetPhase == phase or obj.ChangeWindow in versions]
     affected = [obj for obj in comparisons if obj not in owned
-                and (obj.PreviousWindow in windows or obj.BeforeWall in versions)]
+                and (obj.PreviousWindow in versions or obj.BeforeWall in versions)]
     preview_hosts = {_original(result.ChangeWindow).Hosts[0] for result in owned
                      if result.Visibility and can_version_window(
                          getattr(result.ChangeWindow, "LifecycleSource", None))}
@@ -156,34 +165,26 @@ def remove_phase_versions(phase):
                         and obj.Visibility}
     restores = []
     for result in owned:
-        original = getattr(result.ChangeWindow, "RemovedWindow", None)
-        if original and result.PreviousWindow and result.AfterWall:
-            restores.extend((original, result.PreviousWindow, later) for later in _wall_versions(result.AfterWall)
-                            if _phase_order(later) > phase.LifecycleOrder)
+        if (_is_removal(result.ChangeWindow) and result.ChangeWindow not in dependent_removals
+                and result.PreviousWindow and result.PreviousWindow not in versions and result.AfterWall):
+            closed = bool(getattr(result.ChangeWindow, "RemovedOpening", None))
+            restores.extend((result.PreviousWindow, closed, later) for later in _wall_versions(result.AfterWall)
+                            if _phase_order(later) > phase.LifecycleOrder and later not in versions)
     for result in owned:
-        hide_deleted_phase_elevation(result)
-        for solid in preview_solids(result):
-            doc.removeObject(solid.Name)
-        doc.removeObject(result.Name)
+        remove_comparison(result)
     for obj in (*windows, *(obj for obj in versions if obj not in windows), *sketches):
         doc.removeObject(obj.Name)
 
     for source in sources:
         _refresh_retained_windows(source)
-    for original, previous, wall in restores:
-        if all(_original(window) != original for window in _hosted_objects(wall)):
-            retained = _retain_window(previous, wall)
-            _link_version(retained, original)
-            retained.addProperty("App::PropertyLinkHidden", "LifecyclePhase", "Lifecycle")
-            retained.LifecyclePhase = wall.LifecyclePhase
-            retained.setEditorMode("LifecyclePhase", 1)
-            retained.Visibility = wall.Visibility
+    for previous, closed, wall in restores:
+        _restore_removed_objects(previous, closed, wall)
     for result in affected:
         if _is_opening_action(result.ChangeWindow) and result.AfterWall and result.TargetPhase:
             before = preceding_wall(result.AfterWall, result.TargetPhase)
-            removed = getattr(result.ChangeWindow, "RemovedWindow", None)
+            removed = getattr(result.ChangeWindow, "RemovedOpening", None) or getattr(result.ChangeWindow, "RemovedWindow", None)
             result.BeforeWall = before
-            result.PreviousWindow = next((window for window in _hosted_objects(before)
+            result.PreviousWindow = next((window for window in wall_opening_objects(before)
                                           if _original(window) == removed), None)
             continue
         preceding = previous_window(result.ChangeWindow)
@@ -199,6 +200,33 @@ def remove_phase_versions(phase):
         previous = preceding_wall(original, phase)
         previous.Visibility = True
         _show_wall_openings(previous, True)
+
+
+def _restore_removed_objects(previous, closed, wall):
+    """Reinstate earlier occupants in surviving descendants of a deleted phase."""
+    earlier_aperture = wall_cutter(previous)
+
+    def restore(source, *, opening=None):
+        retained = _retain_window(source, wall if opening is None else None)
+        if opening is not None:
+            _set_filled_opening(retained, opening)
+        _link_version(retained, _original(source))
+        retained.addProperty("App::PropertyLinkHidden", "LifecyclePhase", "Lifecycle")
+        retained.LifecyclePhase = wall.LifecyclePhase
+        retained.setEditorMode("LifecyclePhase", 1)
+        retained.Visibility = wall.Visibility and retained.IfcType == "Window"
+        return retained
+
+    current = next((item for item in _hosted_objects(wall) if _original(item) == _original(earlier_aperture)), None)
+    if earlier_aperture.IfcType == "Window":
+        if current is None:
+            restore(previous)
+        return
+    if current is None and closed:
+        current = restore(earlier_aperture)
+    if current is not None and not opening_fillings(current):
+        for filling in opening_fillings(earlier_aperture):
+            restore(filling, opening=current)
 
 
 def create_window_version(selected, phase):
